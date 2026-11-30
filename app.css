@@ -183,6 +183,13 @@ details.regla li { margin: 4px 0; }
 
 /* ============ estilo C · limpio tipo banco ============ */
 #app.quieto .vista { animation: none; }
+[data-accion="desglose"] { cursor: pointer; }
+.des-linea { padding: 12px 0; border-top: 1px solid var(--rule); }
+.des-linea > .fila b { font-weight: 600; } .des-linea > .fila b.num { font-variant-numeric: tabular-nums; }
+.des-det { margin-top: 6px; display: grid; gap: 3px; font-size: 13px; color: var(--paper-3); }
+.des-det .fila { align-items: flex-start; } .des-det .fila span:first-child { min-width: 0; }
+.des-linea .num, .des-det .fila span:last-child { white-space: nowrap; flex: none; }
+.des-total { padding: 14px 0 4px; border-top: 1px solid var(--rule-strong); font-size: 18px; }
 .btn svg { width: 22px; height: 22px; }
 .btn.face, .btn[data-accion="activar-face"] { display: flex; align-items: center; justify-content: center; gap: 10px; }
 .bloqueo .o-con { text-align: center; color: var(--paper-3); font-size: 13px; margin: 20px 0 -4px; }
