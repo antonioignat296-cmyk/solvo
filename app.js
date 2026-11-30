@@ -30,7 +30,7 @@ const b64 = { enc: (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))), d
 const ITER = 600000;
 async function derivar(pass, salt) {
   const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveKey"]);
-  return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: ITER, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: ITER, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
 }
 async function descifrar(key, sobre) {
   const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64.dec(sobre.iv) }, key, b64.dec(sobre.ct));
@@ -45,18 +45,25 @@ async function cifrar(key, obj) {
 /* ============================== estado ============================== */
 const LOCAL_KEY = "solvo.local.v1";
 let BASE = null, KEY = null, DEV = false;
+// Lo apuntado en el móvil usa su propia llave (misma contraseña, sal fija): no cambia aunque se vuelva a cifrar datos.enc.json
+const SAL_LOCAL = new TextEncoder().encode("solvo·datos-del-movil·v1");
+let KEY_L = null, PRF_K = null, SAL_DATOS = null;
 let L = { hechos: {}, gastos: [], ed: { deudas: {}, presupuesto: {} }, nuevas: [], saldadas: {}, extras: [], bancos: [], saldos: {}, vistos: {}, enlazados: {}, reglasCat: {} };
 
 async function guardar() {
   if (DEV) { sessionStorage.setItem(LOCAL_KEY, JSON.stringify(L)); return; }
-  localStorage.setItem(LOCAL_KEY, JSON.stringify(await cifrar(KEY, L)));
+  localStorage.setItem(LOCAL_KEY, JSON.stringify(await cifrar(KEY_L, L)));
 }
 async function cargarLocal() {
   const raw = DEV ? sessionStorage.getItem(LOCAL_KEY) : localStorage.getItem(LOCAL_KEY);
   if (!raw) return;
   const obj = JSON.parse(raw);
-  const data = DEV ? obj : await descifrar(KEY, obj);
+  if (DEV) { L = Object.assign(L, obj); return; }
+  let data = null, antiguo = false;
+  try { data = await descifrar(KEY_L, obj); } catch { try { data = await descifrar(KEY, obj); antiguo = true; } catch { /* ilegible */ } }
+  if (!data) { localStorage.setItem(LOCAL_KEY + ".ilegible", raw); localStorage.removeItem(LOCAL_KEY); setTimeout(() => toast("No se ha podido leer lo apuntado antes en este móvil"), 600); return; }
   L = Object.assign(L, data);
+  if (antiguo) await guardar(); // se pasa a la llave nueva
 }
 
 const presu = () => {
@@ -138,6 +145,7 @@ const IC = {
   gastos: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h4"/></svg>',
   deudas: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l5 5v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M14 3v5h5M9 13h7M9 17h4"/></svg>',
   calendario: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
+  face: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><path d="M9 9.5v1M15 9.5v1M12 9.5v3.5h-1M9.5 16a3.5 3.5 0 0 0 5 0"/></svg>',
   candado: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg>',
   sumar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
   hecho: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
@@ -413,6 +421,8 @@ function vAjustes() {
     <div class="card"><p class="texto">Lo que apuntas (gastos, pagos hechos y cambios) se guarda cifrado en este iPhone. Haz una copia de vez en cuando y guárdala en iCloud: si cambias de móvil, la importas y lo recuperas todo.</p>
       <button class="btn" data-accion="exportar">Exportar copia de seguridad</button>
       <label class="btn sec" style="cursor:pointer">Importar copia<input type="file" accept=".json,application/json" data-accion="importar" hidden></label></div>
+    <section class="seccion"><span class="eti">Face ID</span><div class="card"><p class="texto">${faceGuardado() ? "Activado: Solvo se abre con tu cara. La contraseña sigue sirviendo por si acaso" : "Abre Solvo con tu cara en vez de escribir la contraseña. Necesita iOS 18 o posterior"}</p>
+      ${faceGuardado() ? `<button class="btn sec" data-accion="quitar-face">Desactivar Face ID</button>` : `<button class="btn verde" data-accion="activar-face">${IC.face} Activar Face ID</button>`}</div></section>
     <section class="seccion"><button class="btn sec" data-accion="bloquear">Bloquear ahora</button>
       <button class="btn peligro" data-accion="borrar">Borrar los datos de este iPhone</button></section>
     <p class="meta" style="margin:18px 4px">Solvo · versión 1 · ${DEV ? "modo de prueba" : "datos cifrados"}</p></div>`;
@@ -668,6 +678,9 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.fijo) { const f = presu().fijos.find((x) => x.id === t.dataset.fijo); hojaGasto({ tipo: "gasto", cat: f.cat, importe: f.importe, nota: f.nombre, fijo: f.id }); return; }
   if (t.dataset.mov) { const g = L.gastos.find((x) => x.id === t.dataset.mov); hojaGasto(g); return; }
   const a = t.dataset.accion, id = t.dataset.id;
+  if (a === "activar-face") { cerrarHoja(); activarFace(); return; }
+  if (a === "no-face") { try { localStorage.setItem(FACE + ".no", "1"); } catch {} cerrarHoja(); return; }
+  if (a === "quitar-face") { localStorage.removeItem(FACE); render(); toast("Face ID desactivado"); return; }
   if (a === "nuevo-gasto") hojaGasto();
   if (a === "conectar-banco") conectarBanco(id);
   if (a === "recoger-banco") recogerBanco();
@@ -692,7 +705,7 @@ document.addEventListener("click", async (e) => {
   }
   if (a === "bloquear") bloquear();
   if (a === "exportar") {
-    const sobre = DEV ? L : await cifrar(KEY, L);
+    const sobre = DEV ? L : await cifrar(KEY_L, L);
     const blob = new Blob([JSON.stringify({ solvo: 1, fecha: hoyISO(), datos: sobre })], { type: "application/json" });
     const url = URL.createObjectURL(blob), aEl = document.createElement("a"); aEl.href = url; aEl.download = `solvo-copia-${hoyISO()}.json`; aEl.click(); setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
@@ -702,7 +715,7 @@ document.addEventListener("change", async (e) => {
   if (e.target.dataset.accion !== "importar" || !e.target.files[0]) return;
   try {
     const obj = JSON.parse(await e.target.files[0].text());
-    L = Object.assign(L, DEV ? obj.datos : await descifrar(KEY, obj.datos)); await guardar(); render(); toast("Copia importada");
+    L = Object.assign(L, DEV ? obj.datos : await descifrar(KEY_L, obj.datos).catch(() => descifrar(KEY, obj.datos))); await guardar(); render(); toast("Copia importada");
   } catch { toast("No se pudo leer la copia"); }
 });
 function sello() { const s = document.createElement("div"); s.className = "sello"; s.innerHTML = "<span>Saldada</span>"; document.body.append(s); setTimeout(() => s.remove(), 1000); }
@@ -719,21 +732,96 @@ function trasAbrir() {
   if (L.pendiente) recogerBanco(true);
   else if (L.bancos.length && (!L.horaSync || Date.now() - new Date(L.horaSync) > 3 * 3600000)) actualizarBancos(true);
 }
-function bloquear() { ultimaCifra = null; BASE = null; KEY = null; cerrarHoja(); pantallaBloqueo(); }
-function pantallaBloqueo(msg = "") {
+function bloquear() { ultimaCifra = null; BASE = null; KEY = null; KEY_L = null; PRF_K = null; cerrarHoja(); pantallaBloqueo(); }
+
+/* ---------- Face ID: passkey del iPhone con la extensión PRF ----------
+   Face ID desbloquea una llave que solo existe en el llavero del iPhone; con ella se abren las dos llaves de Solvo,
+   que se guardan envueltas en este móvil. La contraseña no se guarda en ningún sitio. */
+const FACE = "solvo.faceid.v1";
+const faceGuardado = () => { try { return JSON.parse(localStorage.getItem(FACE) || "null"); } catch { return null; } };
+const azar = (n) => crypto.getRandomValues(new Uint8Array(n));
+const importarAes = (raw, extraible = true) => crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, extraible, ["encrypt", "decrypt"]);
+async function prfDe(credId, sal) {
+  const cred = await navigator.credentials.get({ publicKey: { challenge: azar(32), rpId: location.hostname, allowCredentials: [{ type: "public-key", id: credId }], userVerification: "required", timeout: 60000, extensions: { prf: { eval: { first: sal } } } } });
+  const out = cred.getClientExtensionResults().prf?.results?.first;
+  if (!out) { const e = new Error("sin-prf"); e.name = "SinPrf"; throw e; }
+  return importarAes(out, false);
+}
+async function guardarFace(idB64, salB64, k, salDatos) {
+  const raw = new Uint8Array(64);
+  raw.set(new Uint8Array(await crypto.subtle.exportKey("raw", KEY)), 0);
+  raw.set(new Uint8Array(await crypto.subtle.exportKey("raw", KEY_L)), 32);
+  const iv = azar(12), ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, k, raw);
+  localStorage.setItem(FACE, JSON.stringify({ id: idB64, sal: salB64, iv: b64.enc(iv), ct: b64.enc(ct), sd: salDatos }));
+}
+async function activarFace() {
+  if (!window.PublicKeyCredential || !KEY || !KEY_L) { toast("Este móvil no permite Face ID en apps web"); return; }
+  try {
+    const sal = azar(32);
+    const cred = await navigator.credentials.create({ publicKey: {
+      rp: { name: "Solvo", id: location.hostname }, user: { id: azar(16), name: "Solvo", displayName: "Solvo" },
+      challenge: azar(32), pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: "platform", residentKey: "required", userVerification: "required" },
+      timeout: 60000, extensions: { prf: { eval: { first: sal } } } } });
+    const ext = cred.getClientExtensionResults().prf;
+    if (ext && ext.enabled === false) { toast("Face ID necesita iOS 18 o posterior"); return; }
+    const out = ext?.results?.first;
+    const k = out ? await importarAes(out, false) : await prfDe(new Uint8Array(cred.rawId), sal);
+    await guardarFace(b64.enc(cred.rawId), b64.enc(sal), k, SAL_DATOS);
+    render(); toast("Face ID activado");
+  } catch (e) {
+    if (e && e.name === "NotAllowedError") return; // cancelado
+    toast(e && e.name === "SinPrf" ? "Face ID necesita iOS 18 o posterior" : "No se ha podido activar Face ID");
+  }
+}
+function ofrecerFace() {
+  abrirHoja(`<div class="hoja-pago"><span class="logo grande" style="background:var(--saldado);color:var(--saldado-ink)">${IC.face}</span>
+    <h2 style="font:650 22px/1.25 var(--sans);letter-spacing:-0.02em">¿Abrir Solvo con Face ID?</h2>
+    <p class="texto">La próxima vez entrarás con tu cara, sin escribir la contraseña. Tu contraseña no se guarda: Face ID abre una llave que solo está en tu iPhone</p>
+    <button class="btn verde" data-accion="activar-face">${IC.face} Activar Face ID</button>
+    <button class="btn sec" data-accion="no-face">Ahora no</button></div>`);
+}
+async function abrirCon(kDatos, kLocal, sobre) {
+  BASE = await descifrar(kDatos, sobre); // si la llave no vale, falla aquí
+  KEY = kDatos; KEY_L = kLocal; SAL_DATOS = sobre.salt;
+  await cargarLocal(); render(true); trasAbrir();
+}
+const leerSobre = async () => (await fetch("datos.enc.json", { cache: "no-cache" })).json();
+let entrandoFace = false;
+async function entrarFace() {
+  const f = faceGuardado(); if (!f || entrandoFace) return;
+  entrandoFace = true;
+  try {
+    const k = await prfDe(b64.dec(f.id), b64.dec(f.sal));
+    const raw = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64.dec(f.iv) }, k, b64.dec(f.ct)));
+    const sobre = await leerSobre();
+    if (sobre.salt !== f.sd) { PRF_K = k; pantallaBloqueo("Tus datos se han actualizado: escribe la contraseña una vez y Face ID seguirá funcionando", false); return; }
+    await abrirCon(await importarAes(raw.slice(0, 32)), await importarAes(raw.slice(32, 64)), sobre);
+  } catch (e) {
+    if (e && e.name === "NotAllowedError") return; // cancelado o sin gesto: queda el botón
+    const err = $("#err"); if (err) err.textContent = "Face ID no ha funcionado. Escribe la contraseña";
+  } finally { entrandoFace = false; }
+}
+function pantallaBloqueo(msg = "", autoFace = true) {
+  const f = !!faceGuardado();
   $("#app").innerHTML = `<form class="bloqueo vista" id="f-bloqueo" autocomplete="off">
     <p class="marca">Solvo<i>.</i></p><p class="sub">Tu plan para salir de las deudas</p>
+    ${f ? `<button type="button" class="btn verde face" id="face">${IC.face}<span>Entrar con Face ID</span></button><p class="o-con">o con tu contraseña</p>` : ""}
     <label class="lbl" for="pass">Contraseña</label><input class="campo" id="pass" type="password" autocomplete="current-password" required>
-    <button class="btn verde" id="entrar">Abrir</button><p class="error" id="err">${esc(msg)}</p></form>`;
+    <button class="btn ${f ? "sec" : "verde"}" id="entrar">Abrir</button><p class="error" id="err">${esc(msg)}</p></form>`;
+  if (f) { $("#face").onclick = entrarFace; if (autoFace && !msg) setTimeout(entrarFace, 120); }
+  if (!f || msg) setTimeout(() => $("#pass")?.focus(), 50);
   $("#f-bloqueo").onsubmit = async (e) => {
     e.preventDefault(); const b = $("#entrar"); b.disabled = true; b.textContent = "Abriendo…";
     try {
-      const sobre = await (await fetch("datos.enc.json", { cache: "no-cache" })).json();
-      KEY = await derivar($("#pass").value, b64.dec(sobre.salt));
-      BASE = await descifrar(KEY, sobre); await cargarLocal(); render(true); trasAbrir();
-    } catch { KEY = null; pantallaBloqueo("Contraseña incorrecta o sin conexión la primera vez."); }
+      const sobre = await leerSobre(), pass = $("#pass").value;
+      const [kd, kl] = await Promise.all([derivar(pass, b64.dec(sobre.salt)), derivar(pass, SAL_LOCAL)]);
+      await abrirCon(kd, kl, sobre);
+    } catch { KEY = null; KEY_L = null; pantallaBloqueo("Contraseña incorrecta o sin conexión la primera vez", false); return; }
+    const fg = faceGuardado();
+    if (fg && PRF_K) { await guardarFace(fg.id, fg.sal, PRF_K, SAL_DATOS).catch(() => null); PRF_K = null; }
+    else if (!fg && window.PublicKeyCredential && !localStorage.getItem(FACE + ".no")) setTimeout(ofrecerFace, 500);
   };
-  setTimeout(() => $("#pass")?.focus(), 50);
 }
 
 /* ============================== arranque ============================== */
