@@ -45,7 +45,7 @@ async function cifrar(key, obj) {
 /* ============================== estado ============================== */
 const LOCAL_KEY = "solvo.local.v1";
 let BASE = null, KEY = null, DEV = false;
-let L = { hechos: {}, gastos: [], ed: { deudas: {}, presupuesto: {} }, nuevas: [], saldadas: {}, extras: [] };
+let L = { hechos: {}, gastos: [], ed: { deudas: {}, presupuesto: {} }, nuevas: [], saldadas: {}, extras: [], bancos: [], saldos: {}, vistos: {}, enlazados: {}, reglasCat: {} };
 
 async function guardar() {
   if (DEV) { sessionStorage.setItem(LOCAL_KEY, JSON.stringify(L)); return; }
@@ -97,7 +97,7 @@ function resumen() {
 function mesActual(ym = cicloDe(hoyISO())) {
   const p = presu();
   const g = L.gastos.filter((x) => cicloDe(x.fecha) === ym);
-  const ingresos = g.filter((x) => x.tipo === "ingreso").reduce((s, x) => s + x.importe, 0);
+  const ingresos = g.filter((x) => x.tipo === "ingreso" && !x.revisar).reduce((s, x) => s + x.importe, 0); // lo dudoso cuenta al confirmarlo
   const gastado = g.filter((x) => x.tipo === "gasto").reduce((s, x) => s + x.importe, 0);
   const colchon = g.filter((x) => x.tipo === "colchon").reduce((s, x) => s + x.importe, 0);
   const deudasMes = pagos().filter((x) => cicloDe(x.fecha) === ym).reduce((s, x) => s + x.importe, 0);
@@ -172,8 +172,8 @@ function filaPago(p, attr = "data-pago") {
 }
 function filaMov(x) {
   const nom = x.nota || (x.tipo === "ingreso" ? "Ingreso" : x.tipo === "colchon" ? "Al colchón" : cat(x.cat).nombre);
-  const sub = `${x.tipo === "gasto" ? cat(x.cat).nombre : x.tipo === "ingreso" ? "Ingreso" : "Ahorro"} · ${fDia(x.fecha)}`;
-  return `<button class="fila-c" data-mov="${x.id}"><span class="logo cat-ico" aria-hidden="true">${icoCat(x.tipo === "gasto" ? x.cat : x.tipo)}</span><span class="txt"><b>${esc(nom)}</b><small>${esc(sub)}</small></span><span class="im"${x.tipo === "ingreso" ? ' style="color:var(--saldado)"' : ""}>${x.tipo === "ingreso" ? "+" : "−"}${eur(x.importe)}</span></button>`;
+  const sub = `${x.revisar ? "Por revisar · " : ""}${x.tipo === "gasto" ? cat(x.cat).nombre : x.tipo === "ingreso" ? "Ingreso" : "Ahorro"} · ${fDia(x.fecha)}`;
+  return `<button class="fila-c" data-mov="${x.id}"><span class="logo cat-ico" aria-hidden="true">${icoCat(x.tipo === "gasto" ? x.cat : x.tipo)}</span><span class="txt"><b>${esc(nom)}</b><small${x.revisar ? ' style="color:var(--aviso)"' : ""}>${esc(sub)}</small></span><span class="im"${x.tipo === "ingreso" ? ' style="color:var(--saldado)"' : ""}>${x.tipo === "ingreso" ? "+" : "−"}${eur(x.importe)}</span></button>`;
 }
 function tarjetaComida() {
   const sem = semanaComida(), r = sem.limite ? sem.gastado / sem.limite : 0;
@@ -201,7 +201,8 @@ function vInicio() {
     <section class="hero-c">
       <p class="lbl-h">${esMes ? `Te queda este mes · ${rangoCiclo(m.ym)}` : "Te queda por pagar"}</p>
       <p class="cifra-c ${valor < 0 ? "neg" : ""}" data-contar="${valor.toFixed(2)}">${heroCifra(valor)}</p>
-      <p class="sub">${esMes ? `Nómina ${eur0(m.base)}${m.ingresos ? "" : " prevista"} · ya restados fijos, cuotas y colchón` : `Reclaman <span class="tachado">${eur0(r.reclaman)}</span> · ${pct} % pagado`}</p>
+      <p class="sub">${esMes ? `${m.g.filter((x) => x.tipo === "ingreso" && !x.revisar).length > 1 ? "Ingresos" : "Nómina"} ${eur0(m.base)}${m.ingresos ? "" : " prevista"} · ya restados fijos, cuotas y colchón` : `Reclaman <span class="tachado">${eur0(r.reclaman)}</span> · ${pct} % pagado`}</p>
+      ${L.bancos.length ? `<button class="sync" data-accion="actualizar-bancos">${actualizando ? "Actualizando bancos…" : `Bancos · ${hace(L.horaSync)} · Actualizar`}</button>` : ""}
     </section>
     <nav class="accesos" aria-label="Acciones rápidas">
       <button class="acceso prin" data-accion="nuevo-gasto"><i>${IC.sumar}</i>Gasto</button>
@@ -209,6 +210,7 @@ function vInicio() {
       <a class="acceso" href="#calendario"><i>${IC.calendario}</i>Plan</a>
       <a class="acceso" href="#mas/juicios"><i>${IC.balanza}</i>Juicios</a>
     </nav>
+    ${(() => { const n = L.gastos.filter((x) => x.revisar).length; return n ? `<a class="card pulsable revisar-card" href="#gastos"><span class="num-r">${n}</span><span><b style="font-weight:600">${n === 1 ? "Un movimiento" : `${n} movimientos`} del banco por revisar</b><small class="meta" style="display:block">Toca para confirmar la categoría</small></span></a>` : ""; })()}
     <div class="cab-lista"><h2>Próximos pagos</h2><a href="#calendario">Ver todos</a></div>
     <div class="lista-c">${pend.slice(0, esMes ? 3 : 5).map((p) => filaPago(p, "data-pagar")).join("") || `<p class="meta" style="padding:16px">No queda nada pendiente</p>`}</div>
     ${esMes ? `
@@ -289,7 +291,8 @@ function vGastos() {
   const porDia = {};
   [...m.g].sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creado - a.creado).forEach((x) => (porDia[x.fecha] ||= []).push(x));
   return `<div class="vista">
-    <div class="cabecera"><div><p class="eti">Tu mes · ${rangoCiclo(m.ym)}</p><h1 class="titulo">Gastos</h1></div></div>
+    <div class="cabecera"><div><p class="eti">Tu mes · ${rangoCiclo(m.ym)}</p><h1 class="titulo">Gastos</h1></div>${L.bancos.length ? `<button class="chip neutro" data-accion="actualizar-bancos" style="height:32px">${actualizando ? "Actualizando…" : "Actualizar"}</button>` : ""}</div>
+    ${(() => { const rv = L.gastos.filter((x) => x.revisar).sort((a, b) => b.fecha.localeCompare(a.fecha)); return rv.length ? `<div class="cab-lista" style="margin-top:0"><h2>Por revisar · ${rv.length}</h2></div><p class="meta" style="margin:-4px 4px 10px">Del banco. Toca cada uno para confirmar la categoría: la próxima vez se apuntará solo</p><div class="lista-c" style="margin-bottom:14px">${rv.map(filaMov).join("")}</div>` : ""; })()}
     <div class="card anillo-wrap">${anillo(Object.values(m.porCat).reduce((s, v) => s + v, 0), variableTotal)}
       <div><p class="eti">Te quedan este mes</p><p class="cifra num" style="font: 650 36px/1 var(--sans);letter-spacing:-0.025em;margin:6px 0;color:${m.quedan < 0 ? "var(--inflado)" : "var(--paper)"}">${eur0(m.quedan)}</p>
       <p class="meta">Nómina ${eur0(m.base)}${m.ingresos ? "" : " (prevista)"} · fijos, deudas y colchón ya descontados</p></div></div>
@@ -375,9 +378,10 @@ function vMas(sub) {
   if (sub === "presupuesto") return vPresupuesto();
   if (sub === "reglas") return vReglas();
   if (sub === "ajustes") return vAjustes();
+  if (sub === "bancos") return vBancos();
   const fila = (h, t, s) => `<a class="item" href="#mas/${h}" style="text-decoration:none;color:inherit"><span class="txt"><b>${t}</b><small>${s}</small></span><span class="chev">›</span></a>`;
   return `<div class="vista"><div class="cabecera"><div><p class="eti">Todo lo demás</p><h1 class="titulo">Más</h1></div></div>
-    <div class="lista">${fila("juicios", "Juicios", `${BASE.juicios.length} procedimientos abiertos`)}${fila("presupuesto", "Presupuesto", "Nómina, gastos fijos, límites y colchón")}${fila("reglas", "Reglas y «qué hago si…»", "Para cuando llegue una carta, una llamada o una oferta")}${fila("ajustes", "Ajustes y copia de seguridad", "Bloquear, exportar e importar")}</div>
+    <div class="lista">${fila("juicios", "Juicios", `${BASE.juicios.length} procedimientos abiertos`)}${fila("bancos", "Bancos", L.bancos.length ? `${L.bancos.map((b) => b.banco).join(" y ")} · ${hace(L.horaSync)}` : "Conectar para apuntar los gastos solos")}${fila("presupuesto", "Presupuesto", "Nómina, gastos fijos, límites y colchón")}${fila("reglas", "Reglas y «qué hago si…»", "Para cuando llegue una carta, una llamada o una oferta")}${fila("ajustes", "Ajustes y copia de seguridad", "Bloquear, exportar e importar")}</div>
     <p class="meta" style="margin:18px 4px">Datos actualizados el ${fCorta(BASE.actualizado)}. Lo que apuntas se guarda cifrado en este iPhone.</p></div>`;
 }
 function vJuicios() {
@@ -414,6 +418,156 @@ function vAjustes() {
     <p class="meta" style="margin:18px 4px">Solvo · versión 1 · ${DEV ? "modo de prueba" : "datos cifrados"}</p></div>`;
 }
 
+/* ============================== bancos (solo lectura) ============================== */
+// Categorías por comercio. Son marcas genéricas: los nombres de tus deudas van en los datos cifrados (deuda.claves).
+const REGLAS_BASE = [
+  ["comida", /mercadona|lidl|carrefour|\bdia\b|aldi|alcampo|eroski|consum|ahorramas|hipercor|supermerc|fruteri|panaderi|carniceri|glovo|just ?eat|uber ?eats|mcdonald|burger|kfc|telepizza|domino|restaura|cafeteri|\bbar\b|taberna|starbucks|montaditos|five guys/],
+  ["transporte", /repsol|cepsa|galp|\bbp\b|shell|petronor|ballenoil|plenoil|gasolin|petrol|renfe|\bmetro\b|\bemt\b|cabify|\buber\b|bolt|free ?now|blablacar|parking|aparcam|autopista|peaje|alsa|avanza|iryo|ouigo/],
+  ["casa", /alquiler|ikea|leroy|bricomart|endesa|iberdrola|naturgy|holaluz|canal de isabel|aqualia|movistar|vodafone|orange|\bdigi\b|yoigo|pepephone|masmovil|lowi/],
+  ["gimnasio", /fitness|gimnas|\bgym\b|basic ?fit|mcfit|altafit|anytime/],
+  ["ocio", /netflix|spotify|\bhbo\b|disney|prime video|amazon prime|dazn|\bcine|yelmo|cinesa|kinepolis|steam|playstation|xbox|nintendo|ticketmaster|entradas/],
+  ["ropa", /zara|primark|h&m|pull ?& ?bear|bershka|stradivarius|mango|decathlon|nike|adidas|shein|zalando|jd sports|foot ?locker|springfield|lefties/],
+  ["salud", /farmacia|parafarm|clinica|dental|dentist|optica|hospital|fisio/],
+];
+const normal = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+const palabra = (t, w) => !!w && ` ${t.replace(/[^a-z0-9& ]/g, " ")} `.includes(` ${normal(w)} `);
+const distDias = (a, b) => Math.abs((fecha(a) - fecha(b)) / 86400000);
+const claveComercio = (s) => normal(s).replace(/[^a-z ]/g, " ").split(/\s+/).filter((w) => w.length > 2).slice(0, 2).join(" ");
+const tituloMov = (m) => { const s = (m.contraparte || m.texto || "Movimiento").replace(/\s+/g, " ").trim().slice(0, 40).toLowerCase(); return s.charAt(0).toUpperCase() + s.slice(1); };
+const bancosDisp = () => (BASE.banco && BASE.banco.bancos) || {};
+const ibanCorto = (s) => (s ? `···· ${String(s).replace(/\s/g, "").slice(-4)}` : "");
+function hace(isoStr) {
+  if (!isoStr) return "nunca";
+  const min = Math.round((Date.now() - new Date(isoStr)) / 60000);
+  if (min < 2) return "ahora mismo"; if (min < 60) return `hace ${min} min`;
+  const h = Math.round(min / 60); if (h < 24) return `hace ${h} h`;
+  const d = Math.round(h / 24); return d === 1 ? "ayer" : `hace ${d} días`;
+}
+function inicioCiclo(ym = cicloDe(hoyISO())) {
+  const [y, m] = ym.split("-").map(Number), C = presu().diaCobro || 1;
+  return C <= 1 ? `${ym}-01` : iso(new Date(y, m - 2, Math.min(C, diasMes(y, m - 2))));
+}
+const deudaCoincide = (d, t) => (d.claves || [normal(d.nombre).split(/[^a-z0-9]+/)[0]]).some((c) => palabra(t, c));
+function sugerirCat(texto) {
+  const t = normal(texto), k = claveComercio(texto);
+  if (k && L.reglasCat[k]) return { cat: L.reglasCat[k], seguro: true };
+  if (deudas().some((d) => deudaCoincide(d, t))) return { cat: "deudas", seguro: false };
+  for (const [c, re] of REGLAS_BASE) if (re.test(t)) return { cat: c, seguro: true };
+  return { cat: "otros", seguro: false };
+}
+
+function importarMovimientos(cuentas) {
+  const propias = new Set(L.bancos.flatMap((b) => b.cuentas.map((c) => normal(c.iban).replace(/\s/g, ""))).filter(Boolean));
+  const yo = normal(BASE.persona.nombre).split(/\s+/).filter((w) => w.length > 3);
+  const todos = cuentas.flatMap((c) => (c.movimientos || []).map((m) => ({ ...m, cuenta: c.uid })));
+  const res = { nuevos: 0, pagos: 0, revisar: 0, traspasos: 0 };
+  for (const m of todos) {
+    if ((m.estado && m.estado !== "BOOK") || !m.fecha || !m.importe) continue; // los pendientes llegarán confirmados
+    const clave = `${m.cuenta}|${m.id || `${m.fecha}|${m.importe}|${normal(m.contraparte + m.texto).slice(0, 40)}`}`;
+    if (L.vistos[clave]) continue;
+    L.vistos[clave] = hoyISO();
+    const texto = `${m.contraparte} ${m.texto}`.trim(), t = normal(texto), imp = Math.round(Math.abs(m.importe) * 100) / 100, gasto = m.importe < 0;
+    // 1) Traspaso entre tus propias cuentas: no es gasto ni ingreso
+    const ibanOtro = normal(m.iban_contraparte).replace(/\s/g, ""), cp = normal(m.contraparte);
+    const aMiNombre = yo.length >= 2 && yo.filter((w) => cp.includes(w)).length >= 2;
+    const espejo = todos.some((o) => o !== m && o.cuenta !== m.cuenta && Math.abs(o.importe + m.importe) < 0.005 && distDias(o.fecha, m.fecha) <= 3);
+    if ((ibanOtro && propias.has(ibanOtro)) || aMiNombre || espejo || /top.?up|recarga.*revolut|revolut.*recarga/.test(t)) { res.traspasos++; continue; }
+    // 2) Ya lo apuntaste a mano: se enlaza, no se duplica
+    const manual = L.gastos.find((g) => g.origen !== "banco" && g.tipo === (gasto ? "gasto" : "ingreso") && Math.abs(g.importe - imp) < 0.011 && distDias(g.fecha, m.fecha) <= 3);
+    if (manual) { manual.origen = "banco"; manual.banco = clave; continue; }
+    if (gasto) {
+      // 3) Pago del plan de deudas: se marca como hecho
+      const p = pagos().find((p) => !L.enlazados[p.id] && Math.abs(p.importe - imp) < 0.011 && distDias(p.fecha, m.fecha) <= 10 &&
+        (distDias(p.fecha, m.fecha) <= 2 || (deuda(p.deuda) && deudaCoincide(deuda(p.deuda), t)) || palabra(t, normal(p.concepto).split(/[^a-z0-9]+/)[0])));
+      if (p) { L.enlazados[p.id] = clave; L.hechos[p.id] = true; res.pagos++; continue; }
+      // 4) Gasto fijo (piso, garaje…) o categoría por comercio
+      const ciclo = cicloDe(m.fecha);
+      const f = presu().fijos.find((f) => Math.abs(f.importe - imp) < 0.011 && !L.gastos.some((g) => g.fijo === f.id && cicloDe(g.fecha) === ciclo));
+      const s = f ? { cat: f.cat, seguro: true } : sugerirCat(texto);
+      L.gastos.push({ id: "b" + uid(), tipo: "gasto", cat: s.cat, importe: imp, nota: f ? f.nombre : tituloMov(m), fecha: m.fecha, creado: Date.now(), fijo: f ? f.id : null, origen: "banco", banco: clave, original: texto.slice(0, 140), revisar: !s.seguro });
+      res.nuevos++; if (!s.seguro) res.revisar++;
+    } else {
+      const nomina = /nomina|salario|payroll/.test(t) || imp >= presu().nomina * 0.8;
+      L.gastos.push({ id: "b" + uid(), tipo: "ingreso", cat: null, importe: imp, nota: nomina ? "Nómina" : tituloMov(m), fecha: m.fecha, creado: Date.now(), origen: "banco", banco: clave, original: texto.slice(0, 140), revisar: !nomina });
+      res.nuevos++; if (!nomina) res.revisar++;
+    }
+  }
+  return res;
+}
+
+async function llamarBanco(ruta, datos) {
+  const cfg = BASE.banco;
+  if (!cfg || !cfg.url || !cfg.acceso) throw new Error("Falta terminar la conexión con los bancos");
+  let r;
+  try {
+    r = await fetch(cfg.url.replace(/\/$/, "") + ruta, { method: "POST", headers: { Authorization: `Bearer ${cfg.acceso}`, "Content-Type": "application/json" }, body: JSON.stringify(datos || {}) });
+  } catch { throw new Error("Sin conexión con el banco. Prueba en un momento"); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(r.status === 401 ? "La llave de los bancos no coincide" : "El banco no ha respondido. Prueba en un momento");
+  return j;
+}
+async function conectarBanco(banco) {
+  const nombre = bancosDisp()[banco] || banco;
+  let r;
+  try { r = await llamarBanco("/inicio", { banco }); } catch (e) { toast(e.message); return; }
+  L.pendiente = { state: r.state, banco, desde: Date.now() }; await guardar();
+  abrirHoja(`<div class="hoja-pago">${logo(banco, nombre, false, "grande")}
+    <h2 style="font:650 22px/1.25 var(--sans);letter-spacing:-0.02em">Autoriza en ${esc(nombre)}</h2>
+    <p class="texto">Se abrirá ${esc(nombre)}. Entra, confirma y, cuando veas «Banco conectado», vuelve a Solvo. Solo das permiso para leer saldos y movimientos durante 180 días, nunca para pagar</p>
+    <a class="btn verde" href="${esc(r.url)}" target="_blank" rel="noopener">Abrir ${esc(nombre)}</a>
+    <button class="btn sec" data-accion="recoger-banco">Ya he vuelto</button></div>`);
+}
+async function recogerBanco(silencioso = false) {
+  if (!L.pendiente) return;
+  if (Date.now() - L.pendiente.desde > 3600000) { delete L.pendiente; await guardar(); return; }
+  let r;
+  try { r = await llamarBanco("/recoger", { state: L.pendiente.state }); } catch (e) { if (!silencioso) toast(e.message); return; }
+  if (!r.sesion) { if (!silencioso) toast("El banco aún no ha dado el permiso"); return; }
+  const s = r.sesion; delete L.pendiente;
+  L.bancos = L.bancos.filter((b) => normal(b.banco) !== normal(s.banco)).concat({ ...s, conectado: hoyISO() });
+  await guardar(); cerrarHoja(); toast(`${s.banco} conectado`); await actualizarBancos();
+}
+let actualizando = false;
+async function actualizarBancos(silencioso = false) {
+  if (actualizando || !L.bancos.length) return;
+  actualizando = true; render();
+  try {
+    const cuentas = L.bancos.flatMap((b) => b.cuentas.map((c) => c.uid));
+    const desde = L.ultimaSync ? iso(new Date(fecha(L.ultimaSync).getTime() - 5 * 86400000)) : inicioCiclo();
+    const r = await llamarBanco("/movimientos", { cuentas, desde });
+    const res = importarMovimientos(r.cuentas || []);
+    (r.cuentas || []).forEach((c) => { if (c.saldo != null) L.saldos[c.uid] = { saldo: c.saldo, hora: r.hora }; });
+    const sinPermiso = (r.cuentas || []).filter((c) => c.error === "permiso").length, fallos = (r.cuentas || []).filter((c) => c.error && c.error !== "permiso").length;
+    if (!fallos && !sinPermiso) { L.ultimaSync = hoyISO(); L.horaSync = r.hora; }
+    await guardar();
+    if (sinPermiso) toast("Un banco pide renovar el permiso: Más › Bancos");
+    else if (fallos) toast("Un banco no ha respondido. Prueba en un momento");
+    else if (!silencioso || res.nuevos || res.pagos) {
+      const partes = [res.nuevos && `${res.nuevos} nuevos`, res.pagos && `${res.pagos} pagos del plan`, res.revisar && `${res.revisar} por revisar`].filter(Boolean);
+      toast(partes.length ? partes.join(" · ") : "Todo al día");
+    }
+  } catch (e) { if (!silencioso) toast(e.message); }
+  finally { actualizando = false; render(); }
+}
+
+function vBancos() {
+  const listo = !!(BASE.banco && BASE.banco.url), disp = bancosDisp();
+  const cuentas = L.bancos.flatMap((b) => b.cuentas.map((c) => ({ b, c })));
+  const total = cuentas.reduce((s, { c }) => s + (L.saldos[c.uid] ? L.saldos[c.uid].saldo : 0), 0);
+  return `<div class="vista"><a class="volver" href="#mas">‹ Más</a>
+    <div class="cabecera" style="margin-top:0"><div><p class="eti">Solo lectura · nunca puede pagar</p><h1 class="titulo">Bancos</h1></div></div>
+    ${!listo ? `<div class="card"><p class="texto">Falta terminar la conexión con los bancos. Cuando esté, aquí podrás conectar ${Object.values(disp).join(" y ") || "tus bancos"}</p></div>` : ""}
+    ${cuentas.length ? `<div class="resumen-c"><p class="meta">Saldo en tus cuentas</p><p class="cifra-c">${heroCifra(total)}</p><p class="meta">Actualizado ${hace(L.horaSync)}</p></div>
+      <div class="lista-c">${cuentas.map(({ b, c }) => { const dias = Math.ceil((new Date(b.valido_hasta) - Date.now()) / 86400000);
+        return `<div class="fila-c">${logo(normal(b.banco), b.banco)}<span class="txt"><b>${esc(b.banco)}${c.nombre ? ` · ${esc(c.nombre)}` : ""}</b><small${dias < 15 ? ' style="color:var(--aviso)"' : ""}>${esc(ibanCorto(c.iban))} · ${dias > 0 ? `permiso ${dias} días más` : "permiso caducado"}</small></span><span class="im">${L.saldos[c.uid] ? eur(L.saldos[c.uid].saldo) : "—"}</span></div>`; }).join("")}</div>
+      <button class="btn verde" data-accion="actualizar-bancos" ${actualizando ? "disabled" : ""}>${actualizando ? "Actualizando…" : "Actualizar ahora"}</button>` : ""}
+    ${listo ? Object.entries(disp).map(([k, n]) => `<button class="btn sec" data-accion="conectar-banco" data-id="${k}">${L.bancos.some((b) => normal(b.banco) === normal(n)) ? `Renovar el permiso de ${esc(n)}` : `Conectar ${esc(n)}`}</button>`).join("") : ""}
+    ${L.pendiente ? `<button class="btn sec" data-accion="recoger-banco">Terminar la conexión pendiente</button>` : ""}
+    <section class="seccion"><span class="eti">Cómo funciona</span><div class="card"><p class="texto">Al pulsar «Actualizar», Solvo trae los movimientos desde el inicio de tu mes. Las compras se apuntan solas con su categoría, los pagos del plan se marcan como hechos y los traspasos entre tus cuentas se ignoran. Lo dudoso queda en Gastos › Por revisar. El permiso dura 180 días: después, «Renovar»</p></div></section>
+    ${L.bancos.length ? `<button class="btn peligro" data-accion="quitar-bancos">Desconectar los bancos</button>` : ""}
+  </div>`;
+}
+
 /* ============================== hojas ============================== */
 function abrirHoja(html, alAbrir) {
   cerrarHoja();
@@ -430,7 +584,7 @@ function hojaGasto(pre = {}) {
   abrirHoja(`<div class="segmento" role="tablist">${[["gasto", "Gasto"], ["ingreso", "Ingreso"], ["colchon", "Colchón"]].map(([id, n]) => `<button data-tipo="${id}" class="${tipo === id ? "on" : ""}">${n}</button>`).join("")}</div>
     <p class="importe-grande num" id="cifra">0<small> €</small></p>
     <div class="cats" id="cats">${cats.map((x) => `<button class="cat ${c === x.id ? "on" : ""}" data-cat="${x.id}"><span>${icoCat(x.id)}</span>${esc(x.nombre)}</button>`).join("")}</div>
-    <input class="campo" id="nota" placeholder="Nota (opcional): Mercadona, gasolina…" maxlength="60" value="${esc(pre.nota || "")}">
+    <input class="campo" id="nota" placeholder="Nota (opcional): Mercadona, gasolina…" maxlength="60" value="${esc(pre.nota || "")}">${pre.original ? `<p class="meta" style="margin:8px 2px 0">En el banco: ${esc(pre.original)}</p>` : ""}
     <div class="teclado" style="margin-top:12px">${["1", "2", "3", "4", "5", "6", "7", "8", "9", ",", "0", "⌫"].map((k) => `<button data-k="${k}" aria-label="${k === "⌫" ? "Borrar" : k}">${k}</button>`).join("")}</div>
     <div class="fila" style="margin-top:12px"><input class="campo" type="date" id="fecha" value="${pre.fecha || hoyISO()}" style="flex:1"></div>
     <button class="btn verde" id="guardar" disabled>Guardar</button>`, (h) => {
@@ -446,13 +600,15 @@ function hojaGasto(pre = {}) {
       if (ct) { c = ct; h.querySelectorAll("[data-cat]").forEach((b) => b.classList.toggle("on", b.dataset.cat === ct)); }
       if (e.target.id === "guardar") {
         const importe = Math.round(parseFloat(cifra.replace(",", ".")) * 100) / 100;
-        const g = { id: pre.id || uid(), tipo, cat: tipo === "gasto" ? c : null, importe, nota: $("#nota", h).value.trim(), fecha: $("#fecha", h).value || hoyISO(), creado: Date.now(), fijo: pre.fijo || null };
+        const g = { ...pre, id: pre.id || uid(), tipo, cat: tipo === "gasto" ? c : null, importe, nota: $("#nota", h).value.trim(), fecha: $("#fecha", h).value || hoyISO(), creado: pre.creado || Date.now(), fijo: pre.fijo || null, revisar: false };
+        if (pre.origen === "banco" && tipo === "gasto" && pre.original) { const k = claveComercio(pre.original); if (k) L.reglasCat[k] = c; }
         L.gastos = L.gastos.filter((x) => x.id !== g.id).concat(g);
         await guardar(); cerrarHoja(); render(); toast(tipo === "ingreso" ? "Ingreso apuntado" : tipo === "colchon" ? "Al colchón" : "Gasto apuntado");
       }
+      if (e.target.id === "es-traspaso") { L.gastos = L.gastos.filter((x) => x.id !== pre.id); await guardar(); cerrarHoja(); render(); toast("Quitado: era un traspaso"); }
       if (e.target.id === "borrar-mov") { L.gastos = L.gastos.filter((x) => x.id !== pre.id); await guardar(); cerrarHoja(); render(); toast("Borrado"); }
     });
-    if (pre.id) $("#guardar", h).insertAdjacentHTML("afterend", `<button class="btn peligro" id="borrar-mov">Borrar este movimiento</button>`);
+    if (pre.id) $("#guardar", h).insertAdjacentHTML("afterend", `${pre.origen === "banco" ? '<button class="btn sec" id="es-traspaso">No cuenta: es un traspaso entre mis cuentas</button>' : ""}<button class="btn peligro" id="borrar-mov">Borrar este movimiento</button>`);
     pinta();
   });
 }
@@ -513,6 +669,13 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.mov) { const g = L.gastos.find((x) => x.id === t.dataset.mov); hojaGasto(g); return; }
   const a = t.dataset.accion, id = t.dataset.id;
   if (a === "nuevo-gasto") hojaGasto();
+  if (a === "conectar-banco") conectarBanco(id);
+  if (a === "recoger-banco") recogerBanco();
+  if (a === "actualizar-bancos") actualizarBancos();
+  if (a === "quitar-bancos" && confirm("Se quitará el permiso para leer tus bancos. Lo ya apuntado se queda. ¿Seguro?")) {
+    for (const b of L.bancos) await llamarBanco("/desconectar", { session_id: b.session_id }).catch(() => null);
+    L.bancos = []; L.saldos = {}; await guardar(); render(); toast("Bancos desconectados");
+  }
   if (a === "pagar-siguiente") { const p = pagos().find((x) => !x.hecho); if (p) hojaPagar(p); else toast("No queda nada pendiente"); }
   if (a === "pago-extra") hojaPagoExtra(id);
   if (a === "editar-deuda") hojaEditarDeuda(id);
@@ -550,7 +713,12 @@ let ocultoDesde = 0;
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) ocultoDesde = Date.now();
   else if (BASE && !DEV && Date.now() - ocultoDesde > 30000) bloquear();
+  else if (BASE && L.pendiente) recogerBanco(true);
 });
+function trasAbrir() {
+  if (L.pendiente) recogerBanco(true);
+  else if (L.bancos.length && (!L.horaSync || Date.now() - new Date(L.horaSync) > 3 * 3600000)) actualizarBancos(true);
+}
 function bloquear() { ultimaCifra = null; BASE = null; KEY = null; cerrarHoja(); pantallaBloqueo(); }
 function pantallaBloqueo(msg = "") {
   $("#app").innerHTML = `<form class="bloqueo vista" id="f-bloqueo" autocomplete="off">
@@ -562,7 +730,7 @@ function pantallaBloqueo(msg = "") {
     try {
       const sobre = await (await fetch("datos.enc.json", { cache: "no-cache" })).json();
       KEY = await derivar($("#pass").value, b64.dec(sobre.salt));
-      BASE = await descifrar(KEY, sobre); await cargarLocal(); render(true);
+      BASE = await descifrar(KEY, sobre); await cargarLocal(); render(true); trasAbrir();
     } catch { KEY = null; pantallaBloqueo("Contraseña incorrecta o sin conexión la primera vez."); }
   };
   setTimeout(() => $("#pass")?.focus(), 50);

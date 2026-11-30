@@ -183,6 +183,9 @@ details.regla li { margin: 4px 0; }
 
 /* ============ estilo C · limpio tipo banco ============ */
 #app.quieto .vista { animation: none; }
+.sync { margin-top: 14px; height: 30px; padding: 0 14px; border-radius: 99px; background: var(--sheet); border: 1px solid var(--rule); font-size: 12.5px; font-weight: 500; color: var(--paper-2); }
+.revisar-card { display: flex; align-items: center; gap: 12px; margin-top: 4px; text-decoration: none; color: inherit; border-color: rgba(242,184,75,0.32); }
+.revisar-card .num-r { width: 34px; height: 34px; border-radius: 50%; background: var(--aviso-soft); color: var(--aviso); display: grid; place-items: center; font-weight: 700; flex: none; }
 .logo.cat-ico { background: var(--sheet-top); color: var(--paper); }
 .logo svg { width: 20px; height: 20px; }
 .lim .ico { color: var(--paper-2); display: grid; place-items: center; } .lim .ico svg { width: 18px; height: 18px; }
