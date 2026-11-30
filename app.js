@@ -101,7 +101,9 @@ function rangoCiclo(ym) {
 }
 const deudas = () => [...BASE.deudas, ...L.nuevas].map((d) => ({ ...d, ...(L.ed.deudas[d.id] || {}) }));
 const deuda = (id) => deudas().find((d) => d.id === id);
-const pagos = () => [...BASE.pagos, ...L.extras].map((p) => ({ ...p, importe: L.reales && L.reales[p.id] != null ? L.reales[p.id] : p.importe, hecho: L.hechos[p.id] != null ? !!L.hechos[p.id] : !!p.hecho })).sort((a, b) => a.fecha.localeCompare(b.fecha));
+// Con un plan del simulador en uso, los pagos futuros del plan original se sustituyen por los suyos (lo ya pagado se queda)
+const hechoDe = (p) => (L.hechos[p.id] != null ? !!L.hechos[p.id] : !!p.hecho);
+const pagos = () => [...(L.planSim ? BASE.pagos.filter((p) => p.fecha < L.planSim.desde || hechoDe(p)) : BASE.pagos), ...L.extras, ...(L.planSim ? L.planSim.pagos : [])].map((p) => ({ ...p, importe: L.reales && L.reales[p.id] != null ? L.reales[p.id] : p.importe, hecho: L.hechos[p.id] != null ? !!L.hechos[p.id] : !!p.hecho })).sort((a, b) => a.fecha.localeCompare(b.fecha));
 const pagosDe = (id) => pagos().filter((p) => p.deuda === id);
 const cat = (id) => BASE.categorias.find((c) => c.id === id) || { id, nombre: id, icono: "•" };
 // Categorías añadidas el 30/11/2026 (decisión de Antonio): van antes de «Otros»
@@ -416,9 +418,10 @@ function hojaFiltros() {
 /* ============================== Plan ============================== */
 function vPlan(seg = "pagos") {
   const r = resumen(), pct = r.total ? Math.round((r.pagado / r.total) * 100) : 0;
-  const segs = [["pagos", "Pagos"], ["deudas", "Deudas"], ["juicios", "Juicios"]];
+  const segs = [["pagos", "Pagos"], ["deudas", "Deudas"], ["juicios", "Juicios"], ["simular", "Simular"]];
   let cuerpo = "";
-  if (seg === "pagos") {
+  if (seg === "simular") cuerpo = vSimular();
+  else if (seg === "pagos") {
     const ps = pagos(), pend = ps.filter((p) => !p.hecho), hechos = ps.filter((p) => p.hecho).reverse();
     const meses = {}; pend.forEach((p) => (meses[mesDe(p.fecha)] ||= []).push(p));
     const fin = Object.keys(meses).pop();
@@ -441,9 +444,9 @@ function vPlan(seg = "pagos") {
   }
   return `<div class="vista">
     ${navGrande("Plan")}
-    <section class="hero chico"><p class="hero-k">Te queda por pagar</p><p class="hero-v">${heroCifra(r.pendiente)}</p>
+    ${seg === "simular" ? "" : `<section class="hero chico"><p class="hero-k">Te queda por pagar</p><p class="hero-v">${heroCifra(r.pendiente)}</p>
       <div class="prog" role="img" aria-label="${pct} % pagado"><i style="width:${pct}%"></i></div>
-      <p class="hero-s">${pct} % pagado · reclaman <s class="tachado">${eur0(r.reclaman)}</s></p></section>
+      <p class="hero-s">${pct} % pagado · reclaman <s class="tachado">${eur0(r.reclaman)}</s></p></section>`}
     <div class="seg ancho" role="tablist">${segs.map(([k, n]) => `<a role="tab" href="#plan/${k}" class="${seg === k ? "on" : ""}" aria-selected="${seg === k}">${n}</a>`).join("")}</div>
     ${cuerpo}
   </div>`;
@@ -467,6 +470,200 @@ function vDeuda(id) {
     ${seccion("Qué hacer", "", grupo(`<div class="fila bloque"><p>${esc(d.queHacer || "—")}</p></div>${d.riesgo ? `<div class="fila bloque"><span class="txt"><small>Riesgo</small><p>${esc(d.riesgo)}</p></span></div>` : ""}${d.contacto ? `<div class="fila bloque"><span class="txt"><small>Contacto</small><p>${esc(d.contacto)}</p></span></div>` : ""}`))}
     ${grupo(`<button class="fila accion" data-accion="pago-extra" data-id="${id}">Apuntar un pago</button><button class="fila accion" data-accion="editar-deuda" data-id="${id}">Editar cifras y notas</button>${L.saldadas[id] ? `<button class="fila accion neg" data-accion="reabrir" data-id="${id}">Quitar «saldada»</button>` : `<button class="fila accion" data-accion="saldar" data-id="${id}">Marcar como saldada</button>`}`, "acciones")}
   </div>`;
+}
+
+/* ============================== Simulador ============================== */
+// Plan › Simular: cambias lo que aportas, tus ingresos y gastos, extras y lo que pagas a cada deuda, y ves al momento cuándo terminas.
+// Los datos de cada deuda vienen cifrados (BASE); aquí no hay nombres de acreedores.
+const ymMas = (ym, n) => { const [y, m] = ym.split("-").map(Number); return iso(new Date(y, m - 1 + n, 1)).slice(0, 7); };
+const simIni = () => ymMas(cicloDe(hoyISO()), 1); // el mes de cobro siguiente al actual
+const r2 = (n) => Math.round(n * 100) / 100;
+const FORMAS = [["unico", "Pago único"], ["plazos", "A plazos"], ["cuota", "Cuota fija"], ["fecha", "Fecha fija"]];
+const MODOS = [["justo", "Lo justo"], ["negociado", "Negociado"], ["reclaman", "Lo que piden"]];
+const RANGO_TIPO = { curso: 0, servicio: 1, juicio: 2, pequena: 3, dudosa: 4, vencida: 5 };
+let simAbierta = null;
+function simCfg() {
+  const p = presu(), s = L.sim || {};
+  return {
+    aport: s.aport ?? p.cuotaDeudas ?? 300, nomina: s.nomina ?? p.nomina, otros: s.otros ?? 0,
+    fijos: s.fijos ?? p.fijos.reduce((t, f) => t + f.importe, 0), diario: s.diario ?? Object.values(p.limites).reduce((t, v) => t + v, 0),
+    paga: s.paga ?? 0, pagaPct: s.pagaPct ?? 50, extras: s.extras || [], deudas: s.deudas || {}, orden: s.orden || [],
+  };
+}
+const simGuardar = async (cambios) => { L.sim = { ...(L.sim || {}), ...cambios }; await guardar(); };
+const justoDe = (d) => d.plan ?? d.capital ?? d.reclaman ?? 0;
+// Lo que queda de cada deuda desde el primer mes del simulador, con su forma de pago por defecto
+function simDeudas(cfg) {
+  const ini = simIni(), ps = pagos();
+  const xs = deudas().filter((d) => !L.saldadas[d.id]).map((d) => {
+    const o = cfg.deudas[d.id] || {};
+    const modo = o.modo || (d.plan != null || d.capital != null ? "justo" : "reclaman");
+    const obj = modo === "negociado" && o.negociado != null ? o.negociado : modo === "reclaman" ? (d.reclaman ?? justoDe(d)) : justoDe(d);
+    const suyos = ps.filter((p) => p.deuda === d.id);
+    const hecho = suyos.filter((p) => p.hecho || p.fecha < ini).reduce((t, p) => t + p.importe, 0);
+    const futuros = BASE.pagos.filter((p) => p.deuda === d.id && p.fecha >= ini);
+    const iguales = futuros.length >= 3 && futuros.every((p) => p.importe === futuros[0].importe);
+    const rest = Math.max(0, r2(obj - hecho));
+    const unaFecha = d.tipo === "servicio" && futuros.length === 1 && Math.abs(futuros[0].importe - rest) < 0.01;
+    const forma = o.forma || (d.tipo === "curso" || unaFecha ? "fecha" : iguales ? "cuota" : rest <= 250 ? "unico" : "plazos");
+    const dia = futuros.length && forma !== "unico" && forma !== "plazos" ? +futuros[0].fecha.slice(8) : 5;
+    return { d, o, modo, obj, hecho, rest, forma, dia, cuota: o.cuota ?? (iguales ? futuros[0].importe : Math.min(100, rest)), ym: o.ym || (futuros[0] ? mesDe(futuros[0].fecha) : ini), desde: o.desde || ini, fuera: !!o.fuera };
+  });
+  const pos = (x) => { const i = cfg.orden.indexOf(x.d.id); return i < 0 ? 1e6 + (RANGO_TIPO[x.d.tipo] ?? 9) * 1e5 + x.rest : i; };
+  return xs.sort((a, b) => pos(a) - pos(b));
+}
+function simular(cfg, aport = cfg.aport) {
+  const ini = simIni(), todas = simDeudas(cfg), items = todas.filter((x) => !x.fuera && x.rest > 0.005).map((x) => ({ ...x, q: x.rest }));
+  const meses = []; let ym = ini, carry = 0, pagado = 0;
+  for (let i = 0; i < 120 && items.some((x) => x.q > 0.005); i++, ym = ymMas(ym, 1)) {
+    const mm = +ym.slice(5);
+    const extra = r2(cfg.extras.filter((e) => e.ym === ym).reduce((t, e) => t + e.importe, 0) + (mm === 6 || mm === 12 ? (cfg.paga * cfg.pagaPct) / 100 : 0));
+    let disp = r2(aport + extra + carry); carry = 0;
+    const ps = [];
+    const pagar = (x, imp, nota) => { imp = r2(imp); if (imp <= 0) return; x.q = r2(x.q - imp); ps.push({ x, imp, nota, fin: x.q <= 0.005 }); disp = r2(disp - imp); pagado = r2(pagado + imp); };
+    for (const x of items) if (x.q > 0.005 && x.forma === "fecha" && x.ym <= ym) pagar(x, x.q, "Fecha fija");
+    for (const x of items) if (x.q > 0.005 && x.forma === "cuota" && x.desde <= ym) pagar(x, Math.min(x.cuota, x.q), "Cuota");
+    for (const x of items) {
+      if (x.q <= 0.005 || x.forma === "fecha" || x.forma === "cuota" || disp <= 0.005) continue;
+      if (x.forma === "unico") { if (disp + 0.005 >= x.q) pagar(x, x.q, "Pago único"); else break; } // se guarda para juntarlo
+      else pagar(x, Math.min(disp, x.q), x.q - Math.min(disp, x.q) <= 0.005 ? "Último pago" : "Plazo");
+    }
+    const quedan = items.some((x) => x.q > 0.005), falta = disp < -0.005 ? -disp : 0;
+    if (disp > 0.005 && quedan) carry = disp;
+    meses.push({ ym, ps, extra, guardado: carry, falta, sobra: !quedan && disp > 0.005 ? disp : 0 });
+  }
+  const ok = !items.some((x) => x.q > 0.005);
+  const conPagos = meses.filter((m) => m.ps.length);
+  return { meses, ok, fin: ok && conPagos.length ? conPagos[conPagos.length - 1].ym : null, pagado, todas, items };
+}
+const sobraMes = (cfg) => r2(cfg.nomina + cfg.otros - cfg.fijos - cfg.diario);
+const finTxt = (s) => (s.fin ? nombreMes(s.fin) : "No terminas");
+function simHero(cfg, s) {
+  const recl = s.todas.filter((x) => !x.fuera).reduce((t, x) => t + (x.d.reclaman ?? x.obj), 0);
+  const total = s.todas.filter((x) => !x.fuera).reduce((t, x) => t + x.rest, 0);
+  const libre = r2(sobraMes(cfg) - cfg.aport), meses = s.fin ? s.meses.findIndex((m) => m.ym === s.fin) + 1 : 0;
+  return `<section class="hero chico"><p class="hero-k">${s.fin ? "Terminas en" : "Con esta aportación"}</p><p class="hero-v sim-fin">${esc(finTxt(s)).replace(/^./, (c) => c.toUpperCase())}</p>
+    <p class="hero-s">${s.fin ? `${meses} ${meses === 1 ? "mes" : "meses"} · ` : ""}pagas ${eur0(total)} · reclaman <s class="tachado">${eur0(recl)}</s></p></section>
+    ${grupo(filaKV("Para deudas cada mes", eur0(cfg.aport)) + filaKV("Para ti y tus proyectos", `${eur0(libre)} al mes`, libre < 0 ? "neg" : "acento"))}`;
+}
+function simComparar(cfg) {
+  const sobra = sobraMes(cfg);
+  const vs = [...new Set([150, 200, 250, 300, 350, 400, 500, 600].concat(cfg.aport))].sort((a, b) => a - b);
+  return `<div class="sim-comp">${vs.map((v) => { const s = simular(cfg, v); return `<button data-accion="sim-aport" data-id="${v}" class="${v === cfg.aport ? "on" : ""}"><b class="num">${eur0(v)}</b><span>${s.fin ? `${MES_C[+s.fin.slice(5) - 1]} ${s.fin.slice(2, 4)}` : "—"}</span>${v > sobra ? `<i>no te llega</i>` : ""}</button>`; }).join("")}</div>
+    <p class="pie">Cuándo terminas según lo que apartes al mes. Toca una cifra para probarla. Con tus cifras te sobran ${eur0(sobra)} al mes</p>`;
+}
+function simMeses(s) {
+  if (!s.meses.length) return vacio("Nada que pagar", "Con estas cifras no queda ninguna deuda");
+  return s.meses.map((m) => {
+    const tot = m.ps.reduce((t, p) => t + p.imp, 0);
+    const filas = m.ps.map((p) => `<div class="fila">${logo(p.x.d.id, p.x.d.nombre)}<span class="txt"><b>${esc(p.x.d.nombre)}</b><small>${esc(p.nota)}${p.fin && p.nota !== "Pago único" ? " · queda saldada" : ""}</small></span><span class="der"><b class="num">${eur(p.imp)}</b></span></div>`).join("")
+      + (m.guardado > 0.005 ? `<div class="fila kv"><span class="txt"><b class="apag">Se guarda para el mes siguiente</b></span><span class="der"><b class="num apag">${eur(m.guardado)}</b></span></div>` : "")
+      + (m.falta > 0.005 ? `<div class="fila kv"><span class="txt"><b class="neg">Este mes no llega: faltan</b></span><span class="der"><b class="num neg">${eur(m.falta)}</b></span></div>` : "")
+      + (m.sobra > 0.005 ? `<div class="fila kv"><span class="txt"><b class="acento">Te sobra este mes</b></span><span class="der"><b class="num acento">${eur(m.sobra)}</b></span></div>` : "");
+    return `<section class="dia"><div class="dia-h"><span>${nombreMes(m.ym).replace(/^./, (c) => c.toUpperCase())}${m.extra ? ` · extra ${eur0(m.extra)}` : ""}</span><span class="num">${eur(tot)}</span></div>${grupo(filas || `<div class="fila kv"><span class="txt"><b class="apag">Sin pagos este mes</b></span></div>`)}</section>`;
+  }).join("");
+}
+const simResultados = (cfg, s) => `${seccion("Si cambias lo que apartas", "", simComparar(cfg))}${seccion("Mes a mes", "", simMeses(s))}`;
+function vSimular() {
+  const cfg = simCfg(), s = simular(cfg), sobra = sobraMes(cfg);
+  const campo = (k, label, v) => `<label class="fila kv campo-f"><span class="txt"><b>${label}</b></span><input class="num" data-sim="${k}" inputmode="decimal" value="${String(v).replace(".", ",")}"></label>`;
+  const max = Math.max(600, Math.ceil(Math.max(sobra, cfg.aport) / 50) * 50);
+  const filaD = (x, i) => `<button class="fila${x.fuera ? " hecho" : ""}" data-accion="sim-deuda" data-id="${x.d.id}">${logo(x.d.id, x.d.nombre, x.rest <= 0.005)}<span class="txt"><b>${i + 1}. ${esc(x.d.nombre)}</b><small>${x.fuera ? "Fuera del plan" : x.rest <= 0.005 ? "Ya pagada" : `${MODOS.find((m) => m[0] === x.modo)[1]} · ${FORMAS.find((f) => f[0] === x.forma)[1]}${x.forma === "cuota" ? ` de ${eur0(x.cuota)}` : x.forma === "fecha" ? ` · ${nombreMes(x.ym)}` : ""}`}</small></span><span class="der"><b class="num">${eur0(x.rest)}</b>${(x.d.reclaman ?? 0) > x.obj + 0.5 ? `<small><s class="tachado">${eur0(x.d.reclaman)}</s></small>` : ""}</span><span class="chev">${IC2.chev}</span></button>`;
+  const ex = cfg.extras.slice().sort((a, b) => a.ym.localeCompare(b.ym));
+  return `<div id="sim-hero">${simHero(cfg, s)}</div>
+    <div class="sim-slider"><input type="range" id="sim-rango" min="0" max="${max}" step="10" value="${cfg.aport}" style="--pct:${Math.min(100, (cfg.aport / max) * 100)}%" aria-label="Lo que apartas cada mes para deudas"><div class="sim-escala"><span>0 €</span><span>${eur0(max)}</span></div></div>
+    ${L.planSim ? `<p class="pie">Usas un plan del simulador desde el ${fCorta(L.planSim.creado)}: ${eur0(L.planSim.aport)} al mes, terminas en ${nombreMes(L.planSim.fin)}</p>` : ""}
+    <button class="btn verde" data-accion="sim-usar">Usar este plan</button>
+    <div id="sim-res">${simResultados(cfg, s)}</div>
+    ${seccion("Tu mes", "", grupo(campo("nomina", "Nómina", cfg.nomina) + campo("otros", "Otros ingresos", cfg.otros) + campo("fijos", "Gastos fijos", cfg.fijos) + campo("diario", "Día a día", cfg.diario) + filaKV("Te sobra cada mes", eur(sobra), sobra < 0 ? "neg" : "acento")))}
+    <p class="pie">Fijos: piso, garaje, casa y gimnasio. Día a día: la suma de tus límites de comida, transporte, ocio y demás</p>
+    ${seccion("Pagas extra", "", grupo(campo("paga", "Cada paga (jun. y dic.)", cfg.paga) + campo("pagaPct", "% que va a deudas", cfg.pagaPct)))}
+    <p class="pie">Si no sabes si tienes pagas extra, déjalo en 0</p>
+    ${seccion("Extras puntuales", `<button data-accion="sim-extra">Añadir</button>`, ex.length ? grupo(ex.map((e) => `<button class="fila" data-accion="sim-extra" data-id="${e.id}"><span class="txt"><b>${esc(e.nota || "Extra")}</b><small>${nombreMes(e.ym)}</small></span><span class="der"><b class="num ${e.importe < 0 ? "neg" : ""}">${e.importe < 0 ? "−" : "+"}${eur0(Math.abs(e.importe))}</b></span><span class="chev">${IC2.chev}</span></button>`).join("")) : `<p class="pie">Un dinero que entra un mes concreto (o uno que sale, en negativo) para ver cuánto adelanta</p>`)}
+    ${seccion("Cada deuda", "", grupo(s.todas.map(filaD).join("")))}
+    <p class="pie">El número es el orden en que se pagan. Toca una deuda para cambiar cuánto pagas, cómo y su orden</p>
+    <button class="btn sec" data-accion="sim-reset">Volver a las cifras de partida</button>
+    ${L.planSim ? `<button class="btn peligro" data-accion="sim-quitar">Dejar de usar el plan del simulador</button>` : ""}`;
+}
+function simRefrescar() {
+  const cfg = simCfg(), s = simular(cfg);
+  const h = $("#sim-hero"), r = $("#sim-res"); if (!h || !r) return;
+  h.innerHTML = simHero(cfg, s); r.innerHTML = simResultados(cfg, s);
+}
+function hojaSimDeuda(id) {
+  const cfg = simCfg(), xs = simDeudas(cfg), i = xs.findIndex((x) => x.d.id === id), x = xs[i]; if (!x) return;
+  let modo = x.modo, forma = x.forma;
+  const n = (v) => (v == null ? "" : String(r2(v)).replace(".", ","));
+  abrirHoja(`<div class="hoja-cab"><b>${esc(x.d.nombre)}</b><button data-accion="cerrar-hoja" class="acento">Cerrar</button></div>
+    <p class="meta">Recibiste ${x.d.capital != null ? eur(x.d.capital) : "— (no consta)"} · reclaman ${eur(x.d.reclaman ?? 0)}${x.hecho ? ` · ya pagado ${eur(x.hecho)}` : ""}</p>
+    <p class="sim-sub">Cuánto pagas</p><div class="seg" id="h-modo">${MODOS.map(([k, t]) => `<button data-m="${k}" class="${modo === k ? "on" : ""}">${t}</button>`).join("")}</div>
+    <div id="h-neg"><label class="lbl" for="h-negv">Importe negociado</label><input class="campo num" id="h-negv" inputmode="decimal" value="${n(x.o.negociado ?? justoDe(x.d))}"></div>
+    <p class="meta" id="h-modo-txt"></p>
+    <p class="sim-sub">Cómo lo pagas</p><div class="seg" id="h-forma">${FORMAS.map(([k, t]) => `<button data-f="${k}" class="${forma === k ? "on" : ""}">${t}</button>`).join("")}</div>
+    <div id="h-cuota"><label class="lbl" for="h-cuotav">Cuota al mes</label><input class="campo num" id="h-cuotav" inputmode="decimal" value="${n(x.cuota)}"><label class="lbl" for="h-desde">Desde</label><input class="campo" type="month" id="h-desde" value="${x.desde}"></div>
+    <div id="h-fecha"><label class="lbl" for="h-ym">Mes en que se paga entero</label><input class="campo" type="month" id="h-ym" value="${x.ym}"></div>
+    <p class="meta" id="h-forma-txt"></p>
+    <div class="grupo" style="margin-top:14px"><label class="fila kv"><span class="txt"><b>Incluir en el plan</b></span><input type="checkbox" class="switch" id="h-dentro" ${x.fuera ? "" : "checked"}></label></div>
+    <div class="duo"><button class="btn sec" id="h-sube" ${i === 0 ? "disabled" : ""}>Pagar antes</button><button class="btn sec" id="h-baja" ${i === xs.length - 1 ? "disabled" : ""}>Pagar después</button></div>
+    <button class="btn verde" id="h-ok">Aplicar</button>`, (h) => {
+    const TXT_M = { justo: `Lo que recibiste menos lo pagado: ${eur(justoDe(x.d))}. Es lo que suele mandar pagar un juez si hay usura`, negociado: "Lo que acuerdes con ellos por escrito", reclaman: `Todo lo que piden: ${eur(x.d.reclaman ?? 0)}` };
+    const TXT_F = { unico: "Se guarda dinero hasta poder pagarlo de una vez (lo normal en una quita)", plazos: "Se paga con lo que quede cada mes hasta terminar", cuota: "La misma cantidad cada mes, como un acuerdo de plazos", fecha: "Se paga entero en un mes concreto, pase lo que pase" };
+    const pinta = () => {
+      $("#h-neg", h).hidden = modo !== "negociado"; $("#h-cuota", h).hidden = forma !== "cuota"; $("#h-fecha", h).hidden = forma !== "fecha";
+      $("#h-modo-txt", h).textContent = TXT_M[modo]; $("#h-forma-txt", h).textContent = TXT_F[forma];
+      h.querySelectorAll("[data-m]").forEach((b) => b.classList.toggle("on", b.dataset.m === modo)); h.querySelectorAll("[data-f]").forEach((b) => b.classList.toggle("on", b.dataset.f === forma));
+    };
+    const num = (s) => { const v = parseFloat(String(s).replace(/\./g, "").replace(",", ".")); return isNaN(v) ? null : v; };
+    const mover = async (paso) => {
+      const orden = xs.map((y) => y.d.id), j = i + paso; [orden[i], orden[j]] = [orden[j], orden[i]];
+      await simGuardar({ orden }); cerrarHoja(); render(); hojaSimDeuda(id);
+    };
+    h.addEventListener("click", async (e) => {
+      const m = e.target.closest("[data-m]")?.dataset.m, f = e.target.closest("[data-f]")?.dataset.f;
+      if (m) { modo = m; pinta(); } if (f) { forma = f; pinta(); }
+      if (e.target.id === "h-sube") mover(-1);
+      if (e.target.id === "h-baja") mover(1);
+      if (e.target.id === "h-ok") {
+        const o = { modo, forma, fuera: !$("#h-dentro", h).checked };
+        if (modo === "negociado") o.negociado = num($("#h-negv", h).value) ?? justoDe(x.d);
+        if (forma === "cuota") { o.cuota = num($("#h-cuotav", h).value) || 50; o.desde = $("#h-desde", h).value || simIni(); }
+        if (forma === "fecha") o.ym = $("#h-ym", h).value || simIni();
+        await simGuardar({ deudas: { ...cfg.deudas, [id]: o } }); cerrarHoja(); render(); toast("Cambiado en el simulador");
+      }
+    });
+    pinta();
+  });
+}
+function hojaSimExtra(id) {
+  const cfg = simCfg(), e0 = cfg.extras.find((e) => e.id === id) || { ym: simIni(), importe: "", nota: "" };
+  abrirHoja(`<div class="hoja-cab"><b>${id ? "Extra" : "Nuevo extra"}</b><button data-accion="cerrar-hoja" class="acento">Cerrar</button></div>
+    <p class="meta">Pon un importe en negativo si es un dinero que sale (por ejemplo, devolver un anticipo de nómina)</p>
+    <label class="lbl" for="x-que">Qué es</label><input class="campo" id="x-que" maxlength="40" placeholder="Paga extra, un proyecto, anticipo…" value="${esc(e0.nota)}">
+    <div class="duo"><div><label class="lbl" for="x-mes">Mes</label><input class="campo" type="month" id="x-mes" value="${e0.ym}"></div><div><label class="lbl" for="x-imp">Importe</label><input class="campo num" id="x-imp" inputmode="decimal" placeholder="0" value="${e0.importe === "" ? "" : String(e0.importe).replace(".", ",")}"></div></div>
+    <button class="btn verde" id="x-ok">Guardar</button>${id ? `<button class="btn peligro" id="x-borrar">Quitar este extra</button>` : ""}`, (h) => {
+    $("#x-ok", h).onclick = async () => {
+      const v = parseFloat($("#x-imp", h).value.replace(/\./g, "").replace(",", ".").replace("−", "-")); if (isNaN(v) || !v) return toast("Pon un importe");
+      const nuevo = { id: id || uid(), ym: $("#x-mes", h).value || simIni(), importe: v, nota: $("#x-que", h).value.trim() };
+      await simGuardar({ extras: [...cfg.extras.filter((e) => e.id !== nuevo.id), nuevo] }); cerrarHoja(); render();
+    };
+    if (id) $("#x-borrar", h).onclick = async () => { await simGuardar({ extras: cfg.extras.filter((e) => e.id !== id) }); cerrarHoja(); render(); };
+  });
+}
+// «Usar este plan»: el calendario de Pagos, lo que falta por pagar y los avisos pasan a seguir este escenario
+async function simUsar() {
+  const cfg = simCfg(), s = simular(cfg), desde = simIni();
+  if (!s.ok) return toast("Con esta aportación no terminas: sube lo que apartas");
+  const falta = s.meses.find((m) => m.falta > 0.005);
+  if (falta && !confirm(`En ${nombreMes(falta.ym)} no llega el dinero (faltan ${eur(falta.falta)}). ¿Usar el plan igualmente?`)) return;
+  const nuevos = [];
+  for (const m of s.meses) for (const p of m.ps) {
+    const [y, mm] = m.ym.split("-").map(Number), dia = Math.min(p.x.dia || 5, diasMes(y, mm - 1));
+    nuevos.push({ id: "s" + uid(), fecha: `${m.ym}-${String(dia).padStart(2, "0")}`, deuda: p.x.d.id, concepto: p.x.d.nombre, importe: p.imp, nota: p.fin && p.nota !== "Pago único" ? `${p.nota} · último` : p.nota });
+  }
+  const viejos = (L.planSim ? L.planSim.pagos : []).filter((p) => p.fecha < desde || hechoDe(p));
+  L.planSim = { creado: hoyISO(), desde, aport: cfg.aport, fin: s.fin, pagos: [...viejos, ...nuevos] };
+  L.ed.presupuesto = { ...(L.ed.presupuesto || {}), cuotaDeudas: cfg.aport };
+  await guardar(); location.hash = "#plan/pagos"; toast(`Plan nuevo: terminas en ${nombreMes(s.fin)}`);
 }
 
 /* ============================== Más ============================== */
@@ -974,7 +1171,7 @@ function render(entrada = false) {
   const ruta = alias[r0] || r0;
   let html;
   if (ruta === "movimientos") html = vMovimientos();
-  else if (ruta === "plan") html = r0 === "deudas" && sub ? vDeuda(sub) : sub === "deuda" ? vDeuda(sub2) : vPlan(r0 === "deudas" ? "deudas" : ["pagos", "deudas", "juicios"].includes(sub) ? sub : "pagos");
+  else if (ruta === "plan") html = r0 === "deudas" && sub ? vDeuda(sub) : sub === "deuda" ? vDeuda(sub2) : vPlan(r0 === "deudas" ? "deudas" : ["pagos", "deudas", "juicios", "simular"].includes(sub) ? sub : "pagos");
   else if (ruta === "mas") html = vMas(sub);
   else html = vHoy();
   const activa = ["hoy", "movimientos", "plan", "mas"].includes(ruta) ? ruta : "hoy";
@@ -1027,6 +1224,15 @@ document.addEventListener("click", async (e) => {
     L.ed.presupuesto = e2; await guardar(); render(); toast("Presupuesto guardado");
   }
   if (a === "bloquear") bloquear();
+  if (a === "sim-aport") { await simGuardar({ aport: +id }); render(); }
+  if (a === "sim-deuda") hojaSimDeuda(id);
+  if (a === "sim-extra") hojaSimExtra(id);
+  if (a === "sim-usar") simUsar();
+  if (a === "sim-reset" && confirm("Se borran los cambios del simulador y vuelve a las cifras de partida. El plan en uso no cambia. ¿Seguro?")) { delete L.sim; await guardar(); render(); }
+  if (a === "sim-quitar" && confirm("Vuelve el calendario de pagos original. Lo que ya marcaste como pagado se queda. ¿Seguro?")) {
+    const hechos = L.planSim.pagos.filter((p) => hechoDe(p)); // lo pagado con el plan del simulador pasa a pagos sueltos
+    L.extras.push(...hechos.map((p) => ({ ...p, hecho: true }))); L.planSim = null; await guardar(); render(); toast("Plan original de nuevo");
+  }
   if (a === "exportar") {
     const sobre = DEV ? L : await cifrar(KEY_L, L);
     const blob = new Blob([JSON.stringify({ solvo: 1, fecha: hoyISO(), datos: sobre })], { type: "application/json" });
@@ -1034,13 +1240,23 @@ document.addEventListener("click", async (e) => {
   }
   if (a === "borrar") { if (confirm("Se borrarán los gastos y pagos apuntados en este iPhone. ¿Seguro?")) { localStorage.removeItem(LOCAL_KEY); sessionStorage.removeItem(LOCAL_KEY); location.reload(); } }
 });
+let simEspera = null;
 document.addEventListener("input", (e) => {
+  if (e.target.id === "sim-rango") { // se mueve en vivo sin redibujar el control; se guarda al soltar
+    L.sim = { ...(L.sim || {}), aport: +e.target.value }; e.target.style.setProperty("--pct", `${(e.target.value / e.target.max) * 100}%`); simRefrescar();
+    clearTimeout(simEspera); simEspera = setTimeout(() => guardar(), 600); return;
+  }
   if (e.target.id !== "buscar") return;
   movBusca = e.target.value;
   const tmp = document.createElement("div"); tmp.innerHTML = vMovimientos();
   $("#mov-cuerpo").replaceWith(tmp.querySelector("#mov-cuerpo"));
 });
 document.addEventListener("change", async (e) => {
+  if (e.target.dataset.sim) {
+    const v = parseFloat(String(e.target.value).replace(/\./g, "").replace(",", "."));
+    if (!isNaN(v)) { await simGuardar({ [e.target.dataset.sim]: v }); render(); }
+    return;
+  }
   if (e.target.dataset.accion !== "importar" || !e.target.files[0]) return;
   try {
     const obj = JSON.parse(await e.target.files[0].text());
