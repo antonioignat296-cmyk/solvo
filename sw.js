@@ -1,6 +1,6 @@
 // Solvo · funcionamiento sin conexión. Cambia VERSION al publicar una versión nueva.
 const VERSION = "solvo-v1";
-const BASICOS = ["./", "index.html", "app.css", "app.js", "manifest.webmanifest", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png"];
+const BASICOS = ["./", "index.html", "app.css", "app.js", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(BASICOS)).then(() => self.skipWaiting()));
