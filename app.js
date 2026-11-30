@@ -888,9 +888,26 @@ function pantallaBloqueo(msg = "", autoFace = true) {
   };
 }
 
+function avisoVersion() {
+  if (document.querySelector(".nueva-version")) return;
+  const b = document.createElement("button");
+  b.className = "nueva-version"; b.type = "button"; b.textContent = "Nueva versión de Solvo · Actualizar";
+  b.onclick = () => { b.textContent = "Actualizando…"; location.reload(); };
+  document.body.append(b);
+}
+
 /* ============================== arranque ============================== */
 (async () => {
-  if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js");
+  // Versiones nuevas: se buscan al volver a la app y cada 30 min; si llega una, sale el botón «Actualizar»
+  if ("serviceWorker" in navigator && location.protocol === "https:") {
+    const habia = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener("controllerchange", () => { if (habia) avisoVersion(); });
+    navigator.serviceWorker.register("sw.js").then((reg) => {
+      const mirar = () => reg.update().catch(() => {});
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) mirar(); });
+      setInterval(mirar, 30 * 60000);
+    }).catch(() => {});
+  }
   const local = ["localhost", "127.0.0.1"].includes(location.hostname);
   if (local && new URLSearchParams(location.search).has("dev")) {
     DEV = true; BASE = await (await fetch("../privado/datos.json")).json();

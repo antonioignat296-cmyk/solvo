@@ -183,6 +183,9 @@ details.regla li { margin: 4px 0; }
 
 /* ============ estilo C · limpio tipo banco ============ */
 #app.quieto .vista { animation: none; }
+.nueva-version { position: fixed; left: 50%; top: calc(var(--safe-t) + 10px); transform: translateX(-50%); z-index: 80; height: 42px; padding: 0 20px; border-radius: 99px; background: var(--saldado); color: var(--saldado-ink); font-weight: 700; font-size: 14px; white-space: nowrap; box-shadow: 0 12px 30px -8px rgba(70,214,154,0.5); animation: aviso-baja 380ms var(--ease) both; }
+.nueva-version:active { transform: translateX(-50%) scale(0.97); }
+@keyframes aviso-baja { from { opacity: 0; transform: translate(-50%, -16px); } }
 [data-accion="desglose"] { cursor: pointer; }
 .des-linea { padding: 12px 0; border-top: 1px solid var(--rule); }
 .des-linea > .fila b { font-weight: 600; } .des-linea > .fila b.num { font-variant-numeric: tabular-nums; }
