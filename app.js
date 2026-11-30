@@ -48,7 +48,7 @@ let BASE = null, KEY = null, DEV = false;
 // Lo apuntado en el móvil usa su propia llave (misma contraseña, sal fija): no cambia aunque se vuelva a cifrar datos.enc.json
 const SAL_LOCAL = new TextEncoder().encode("solvo·datos-del-movil·v1");
 let KEY_L = null, PRF_K = null, SAL_DATOS = null;
-let L = { hechos: {}, gastos: [], ed: { deudas: {}, presupuesto: {} }, nuevas: [], saldadas: {}, extras: [], bancos: [], saldos: {}, vistos: {}, enlazados: {}, reglasCat: {} };
+let L = { hechos: {}, gastos: [], ed: { deudas: {}, presupuesto: {} }, nuevas: [], saldadas: {}, extras: [], bancos: [], saldos: {}, vistos: {}, enlazados: {}, reglasCat: {}, reales: {} };
 
 async function guardar() {
   if (DEV) { sessionStorage.setItem(LOCAL_KEY, JSON.stringify(L)); return; }
@@ -73,24 +73,44 @@ const presu = () => {
   if (e.fijos) p.fijos = p.fijos.map((f) => (e.fijos[f.id] != null ? { ...f, importe: e.fijos[f.id] } : f));
   return p;
 };
-/* «Tu mes» va de cobro a cobro: lo cobrado el día 28 de noviembre cuenta para diciembre */
+/* «Tu mes» va de cobro a cobro: empieza el día que entra la nómina (o el día de cobro previsto si aún no ha llegado) */
 const diasMes = (y, m) => new Date(y, m + 1, 0).getDate();
+// Día del mes m (0-11) en que empieza el ciclo siguiente: el de la nómina si llegó hasta 6 días antes del previsto
+function diaInicio(y, m) {
+  const C = Math.min(presu().diaCobro || 1, diasMes(y, m));
+  if (C <= 1) return 1;
+  const pre = `${y}-${String(m + 1).padStart(2, "0")}-`;
+  const dias = L.gastos.filter((g) => g.tipo === "ingreso" && !g.revisar && /n[oó]mina/i.test(g.nota || "") && g.fecha.startsWith(pre)).map((g) => +g.fecha.slice(8)).filter((d) => d >= C - 6 && d < C);
+  return dias.length ? Math.min(...dias) : C;
+}
 function cicloDe(s) {
-  const d = fecha(s), D = Math.min(presu().diaCobro || 1, diasMes(d.getFullYear(), d.getMonth()));
+  const d = fecha(s), D = diaInicio(d.getFullYear(), d.getMonth());
   if (D > 1 && d.getDate() >= D) { const n = new Date(d.getFullYear(), d.getMonth() + 1, 1); return iso(n).slice(0, 7); }
   return mesDe(s);
 }
+function limitesCiclo(ym) {
+  const [y, m] = ym.split("-").map(Number);
+  if ((presu().diaCobro || 1) <= 1) return [new Date(y, m - 1, 1), new Date(y, m, 0)];
+  const a = new Date(y, m - 2, 1), b = new Date(y, m - 1, 1);
+  return [new Date(y, m - 2, diaInicio(a.getFullYear(), a.getMonth())), new Date(y, m - 1, diaInicio(b.getFullYear(), b.getMonth()) - 1)];
+}
 function rangoCiclo(ym) {
-  const [y, m] = ym.split("-").map(Number), C = presu().diaCobro || 1;
-  if (C <= 1) return nombreMes(ym);
-  const ini = new Date(y, m - 2, Math.min(C, diasMes(y, m - 2))), fin = new Date(y, m - 1, Math.min(C, diasMes(y, m - 1)) - 1);
+  if ((presu().diaCobro || 1) <= 1) return nombreMes(ym);
+  const [ini, fin] = limitesCiclo(ym);
   return `${ini.getDate()} ${MES_C[ini.getMonth()]} – ${fin.getDate()} ${MES_C[fin.getMonth()]}`;
 }
 const deudas = () => [...BASE.deudas, ...L.nuevas].map((d) => ({ ...d, ...(L.ed.deudas[d.id] || {}) }));
 const deuda = (id) => deudas().find((d) => d.id === id);
-const pagos = () => [...BASE.pagos, ...L.extras].map((p) => ({ ...p, hecho: L.hechos[p.id] != null ? !!L.hechos[p.id] : !!p.hecho })).sort((a, b) => a.fecha.localeCompare(b.fecha));
+const pagos = () => [...BASE.pagos, ...L.extras].map((p) => ({ ...p, importe: L.reales && L.reales[p.id] != null ? L.reales[p.id] : p.importe, hecho: L.hechos[p.id] != null ? !!L.hechos[p.id] : !!p.hecho })).sort((a, b) => a.fecha.localeCompare(b.fecha));
 const pagosDe = (id) => pagos().filter((p) => p.deuda === id);
 const cat = (id) => BASE.categorias.find((c) => c.id === id) || { id, nombre: id, icono: "•" };
+// Categorías añadidas el 30/11/2026 (decisión de Antonio): van antes de «Otros»
+const CATS_EXTRA = [{ id: "fuera", nombre: "Comida fuera" }, { id: "drogueria", nombre: "Droguería" }, { id: "amigos", nombre: "Amigos y familia" }];
+function completarBase() {
+  for (const c of CATS_EXTRA) if (!BASE.categorias.some((x) => x.id === c.id)) {
+    const i = BASE.categorias.findIndex((x) => x.id === "otros"); BASE.categorias.splice(i < 0 ? BASE.categorias.length : i, 0, c);
+  }
+}
 
 function resumen() {
   const ps = pagos();
@@ -117,6 +137,27 @@ function mesActual(ym = cicloDe(hoyISO())) {
   g.filter((x) => x.tipo === "gasto").forEach((x) => { porCat[x.cat] = (porCat[x.cat] || 0) + x.importe; });
   return { ym, ingresos, base, gastado, colchon, deudasMes, fijos, fijosApuntados, comprometido, quedan, porCat, g, p };
 }
+// Dinero real: lo que hay en los bancos menos lo que falta por pagar en este mes de cobro
+function dineroReal(m = mesActual()) {
+  const uids = L.bancos.flatMap((b) => b.cuentas.map((c) => c.uid));
+  if (!uids.length || !uids.some((u) => L.saldos[u])) return null;
+  const saldo = uids.reduce((s, u) => s + (L.saldos[u] ? L.saldos[u].saldo : 0), 0);
+  const [ini, fin] = limitesCiclo(m.ym), hoy = fecha(hoyISO());
+  const fechaFijo = (f) => {
+    let d = new Date(ini.getFullYear(), ini.getMonth(), Math.min(f.dia || 1, diasMes(ini.getFullYear(), ini.getMonth())));
+    if (d < ini) d = new Date(ini.getFullYear(), ini.getMonth() + 1, Math.min(f.dia || 1, diasMes(ini.getFullYear(), ini.getMonth() + 1)));
+    return iso(d);
+  };
+  const falta = [
+    ...m.p.fijos.filter((f) => !m.g.some((x) => x.fijo === f.id)).map((f) => ({ fecha: fechaFijo(f), nombre: f.nombre, importe: f.importe, fijo: f.id })),
+    ...pagos().filter((x) => cicloDe(x.fecha) === m.ym && !x.hecho).map((x) => ({ fecha: x.fecha, nombre: x.concepto, importe: x.importe, pago: x.id, deuda: x.deuda })),
+  ].sort((a, b) => a.fecha.localeCompare(b.fecha));
+  let q = saldo; falta.forEach((x) => { q -= x.importe; x.queda = q; });
+  const totalFalta = falta.reduce((s, x) => s + x.importe, 0), disponible = saldo - totalFalta;
+  const dias = Math.max(1, Math.round((fin - hoy) / 86400000) + 1);
+  const diaADia = m.g.filter((x) => x.tipo === "gasto" && !x.fijo).reduce((s, x) => s + x.importe, 0);
+  return { saldo, falta, totalFalta, disponible, dias, alDia: Math.max(0, disponible) / dias, fin, diaADia };
+}
 const colchonTotal = () => L.gastos.filter((x) => x.tipo === "colchon").reduce((s, x) => s + x.importe, 0);
 function semanaComida() {
   const hoy = new Date(); const lunes = new Date(hoy); lunes.setDate(hoy.getDate() - ((hoy.getDay() + 6) % 7)); lunes.setHours(0, 0, 0, 0);
@@ -138,6 +179,10 @@ const ICAT = {
   otros: '<circle cx="6" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="18" cy="12" r="1.3" fill="currentColor"/>',
   ingreso: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>',
   colchon: '<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
+  fuera: '<path d="M7 3v8M5 3v4a2 2 0 0 0 4 0V3M7 11v10M17 3c-1.7 0-3 2.2-3 5s1.3 4 3 4v9"/>',
+  drogueria: '<path d="M9 3h6M10 3v3l-3 3v10a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V9l-3-3V3"/><path d="M7 13h10"/>',
+  amigos: '<circle cx="9" cy="8" r="3"/><circle cx="17" cy="9" r="2.5"/><path d="M3 20a6 6 0 0 1 12 0M15 20a5 5 0 0 1 6-4.6"/>',
+  prestamo: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M5 20h14"/>',
 };
 const icoCat = (id) => svgL(ICAT[id] || ICAT.otros);
 const IC = {
@@ -179,9 +224,9 @@ function filaPago(p, attr = "data-pago") {
   return `<button class="fila-c ${p.hecho ? "hecho" : ""} ${venc ? "vencido" : ""}" ${attr}="${p.id}">${logo(p.deuda, d ? d.nombre : p.concepto, p.hecho)}<span class="txt"><b>${esc(p.concepto)}</b><small>${venc ? "Vencido · " : ""}${fDia(p.fecha)}${p.nota ? " · " + esc(p.nota) : ""}</small></span><span class="im">${eur(p.importe)}<small class="${cc}">${ct}</small></span></button>`;
 }
 function filaMov(x) {
-  const nom = x.nota || (x.tipo === "ingreso" ? "Ingreso" : x.tipo === "colchon" ? "Al colchón" : cat(x.cat).nombre);
-  const sub = `${x.revisar ? "Por revisar · " : ""}${x.tipo === "gasto" ? cat(x.cat).nombre : x.tipo === "ingreso" ? "Ingreso" : "Ahorro"} · ${fDia(x.fecha)}`;
-  return `<button class="fila-c" data-mov="${x.id}"><span class="logo cat-ico" aria-hidden="true">${icoCat(x.tipo === "gasto" ? x.cat : x.tipo)}</span><span class="txt"><b>${esc(nom)}</b><small${x.revisar ? ' style="color:var(--aviso)"' : ""}>${esc(sub)}</small></span><span class="im"${x.tipo === "ingreso" ? ' style="color:var(--saldado)"' : ""}>${x.tipo === "ingreso" ? "+" : "−"}${eur(x.importe)}</span></button>`;
+  const nom = x.nota || (x.tipo === "ingreso" ? "Ingreso" : x.tipo === "colchon" ? "Al colchón" : x.tipo === "prestamo" ? "Préstamo recibido" : cat(x.cat).nombre);
+  const sub = `${x.revisar ? "Por revisar · " : ""}${x.tipo === "gasto" ? cat(x.cat).nombre : x.tipo === "ingreso" ? "Ingreso" : x.tipo === "prestamo" ? "Préstamo recibido: no cuenta" : "Ahorro"} · ${fDia(x.fecha)}`;
+  return `<button class="fila-c" data-mov="${x.id}"><span class="logo cat-ico" aria-hidden="true">${icoCat(x.tipo === "gasto" ? x.cat : x.tipo)}</span><span class="txt"><b>${esc(nom)}</b><small${x.revisar ? ' style="color:var(--aviso)"' : ""}>${esc(sub)}</small></span><span class="im"${x.tipo === "ingreso" ? ' style="color:var(--saldado)"' : x.tipo === "prestamo" ? ' style="color:var(--paper-3)"' : ""}>${x.tipo === "ingreso" || x.tipo === "prestamo" ? "+" : "−"}${eur(x.importe)}</span></button>`;
 }
 function tarjetaComida() {
   const sem = semanaComida(), r = sem.limite ? sem.gastado / sem.limite : 0;
@@ -191,12 +236,17 @@ function tarjetaComida() {
     <div class="barra" style="height:6px;margin-top:12px"><i style="width:${Math.min(100, r * 100)}%;background:${col}"></i></div></div>`;
 }
 
+function filaFalta(x) {
+  const [cc, ct] = cuando(x.fecha), attr = x.pago ? `data-pagar="${x.pago}"` : `data-fijo="${x.fijo}"`;
+  const lg = x.pago ? logo(x.deuda, x.nombre) : `<span class="logo cat-ico" aria-hidden="true">${icoCat(presu().fijos.find((f) => f.id === x.fijo)?.cat || "casa")}</span>`;
+  return `<button class="fila-c falta" ${attr}>${lg}<span class="txt"><b>${esc(x.nombre)}</b><small${cc ? ' style="color:var(--aviso)"' : ""}>${cc ? ct : fDia(x.fecha)}</small></span><span class="im">−${eur(x.importe)}<small${x.queda < 0 ? ' class="tachado" style="text-decoration:none"' : ""}>queda ${eur(x.queda)}</small></span></button>`;
+}
 let modoInicio = "mes";
 function vInicio() {
   const r = resumen(), m = mesActual(), pend = pagos().filter((p) => !p.hecho);
   const pct = r.total ? Math.round((r.pagado / r.total) * 100) : 0;
   const juz = BASE.juicios.filter((j) => j.estado !== "Cerrado");
-  const esMes = modoInicio === "mes", valor = esMes ? m.quedan : r.pendiente;
+  const esMes = modoInicio === "mes", dr = esMes ? dineroReal(m) : null, valor = esMes ? (dr ? dr.disponible : m.quedan) : r.pendiente;
   const ini = BASE.persona.nombre.split(" ").slice(0, 2).map((x) => x[0]).join("");
   const movs = [...m.g].sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creado - a.creado).slice(0, 4);
   const cerradas = [...BASE.cerradas, ...deudas().filter((d) => L.saldadas[d.id]).map((d) => ({ nombre: d.nombre, detalle: `Saldada el ${fCorta(L.saldadas[d.id])}` }))];
@@ -207,11 +257,12 @@ function vInicio() {
         <button role="tab" data-modo="deudas" class="${esMes ? "" : "on"}" aria-selected="${!esMes}">Deudas</button></div>
       <button class="avatar" data-accion="bloquear" aria-label="Bloquear la app">${IC.candado}</button></div>
     <section class="hero-c">
-      <p class="lbl-h">${esMes ? `Te queda este mes · ${rangoCiclo(m.ym)}` : "Te queda por pagar"}</p>
+      <p class="lbl-h">${esMes ? (dr ? `Te queda para gastar · hasta el ${dr.fin.getDate()} ${MES_C[dr.fin.getMonth()]}` : `Te queda este mes · ${rangoCiclo(m.ym)}`) : "Te queda por pagar"}</p>
       <p class="cifra-c ${valor < 0 ? "neg" : ""}" data-contar="${valor.toFixed(2)}" ${esMes ? 'data-accion="desglose" role="button" tabindex="0" aria-label="Ver el cálculo"' : ""}>${heroCifra(valor)}</p>
-      <p class="sub">${esMes ? `${m.g.filter((x) => x.tipo === "ingreso" && !x.revisar).length > 1 ? "Ingresos" : "Nómina"} ${eur0(m.base)}${m.ingresos ? "" : " prevista"} · ya restados fijos, cuotas y colchón` : `Reclaman <span class="tachado">${eur0(r.reclaman)}</span> · ${pct} % pagado`}</p>
-      ${esMes ? `<button class="sync" data-accion="desglose" style="margin-right:6px">Ver el cálculo</button>` : ""}
-      ${L.bancos.length ? `<button class="sync" data-accion="actualizar-bancos">${actualizando ? "Actualizando bancos…" : `Bancos · ${hace(L.horaSync)} · Actualizar`}</button>` : ""}
+      <p class="sub">${esMes && dr ? `Tienes ${eur(dr.saldo)} · faltan ${eur(dr.totalFalta)}</p><p class="sub" style="margin-top:2px">Este mes llevas ${eur(dr.diaADia)} del día a día` : esMes ? `${m.g.filter((x) => x.tipo === "ingreso" && !x.revisar).length > 1 ? "Ingresos" : "Nómina"} ${eur0(m.base)}${m.ingresos ? "" : " prevista"} · ya restados fijos, cuotas y colchón` : `Reclaman <span class="tachado">${eur0(r.reclaman)}</span> · ${pct} % pagado`}</p>
+      ${dr ? `<p class="aldia">${eur(dr.alDia)} al día · ${dr.dias} días</p>` : ""}
+      ${esMes ? `<div><button class="sync" data-accion="desglose" style="margin-right:6px">Ver el cálculo</button>` : "<div>"}
+      ${L.bancos.length ? `<button class="sync" data-accion="actualizar-bancos">${actualizando ? "Actualizando bancos…" : `Bancos · ${hace(L.horaSync)} · Actualizar`}</button>` : ""}</div>
     </section>
     <nav class="accesos" aria-label="Acciones rápidas">
       <button class="acceso prin" data-accion="nuevo-gasto"><i>${IC.sumar}</i>Gasto</button>
@@ -220,8 +271,10 @@ function vInicio() {
       <a class="acceso" href="#mas/juicios"><i>${IC.balanza}</i>Juicios</a>
     </nav>
     ${(() => { const n = L.gastos.filter((x) => x.revisar).length; return n ? `<a class="card pulsable revisar-card" href="#gastos"><span class="num-r">${n}</span><span><b style="font-weight:600">${n === 1 ? "Un movimiento" : `${n} movimientos`} del banco por revisar</b><small class="meta" style="display:block">Toca para confirmar la categoría</small></span></a>` : ""; })()}
-    <div class="cab-lista"><h2>Próximos pagos</h2><a href="#calendario">Ver todos</a></div>
-    <div class="lista-c">${pend.slice(0, esMes ? 3 : 5).map((p) => filaPago(p, "data-pagar")).join("") || `<p class="meta" style="padding:16px">No queda nada pendiente</p>`}</div>
+    ${dr ? `<div class="cab-lista"><h2>Lo que falta por pagar</h2><a href="#calendario">Plan</a></div>
+    <div class="lista-c">${dr.falta.length ? dr.falta.map(filaFalta).join("") : `<p class="meta" style="padding:16px">Este mes ya no queda nada por pagar</p>`}</div>`
+    : `<div class="cab-lista"><h2>Próximos pagos</h2><a href="#calendario">Ver todos</a></div>
+    <div class="lista-c">${pend.slice(0, esMes ? 3 : 5).map((p) => filaPago(p, "data-pagar")).join("") || `<p class="meta" style="padding:16px">No queda nada pendiente</p>`}</div>`}
     ${esMes ? `
       <div class="cab-lista"><h2>Últimos movimientos</h2><a href="#gastos">Ver todo</a></div>
       <div class="lista-c">${movs.length ? movs.map(filaMov).join("") : `<div style="padding:14px 16px"><p style="font-weight:600">Aún no has apuntado nada este mes</p><p class="meta" style="margin-top:4px">Pulsa «Gasto» cuando pagues algo. Son tres segundos</p></div>`}</div>
@@ -303,8 +356,9 @@ function vGastos() {
     <div class="cabecera"><div><p class="eti">Tu mes · ${rangoCiclo(m.ym)}</p><h1 class="titulo">Gastos</h1></div>${L.bancos.length ? `<button class="chip neutro" data-accion="actualizar-bancos" style="height:32px">${actualizando ? "Actualizando…" : "Actualizar"}</button>` : ""}</div>
     ${(() => { const rv = L.gastos.filter((x) => x.revisar).sort((a, b) => b.fecha.localeCompare(a.fecha)); return rv.length ? `<div class="cab-lista" style="margin-top:0"><h2>Por revisar · ${rv.length}</h2></div><p class="meta" style="margin:-4px 4px 10px">Del banco. Toca cada uno para confirmar la categoría: la próxima vez se apuntará solo</p><div class="lista-c" style="margin-bottom:14px">${rv.map(filaMov).join("")}</div>` : ""; })()}
     <div class="card anillo-wrap pulsable" data-accion="desglose" role="button" tabindex="0">${anillo(Object.values(m.porCat).reduce((s, v) => s + v, 0), variableTotal)}
+      ${(() => { const dr = dineroReal(m); return dr ? `<div><p class="eti">Te queda para gastar</p><p class="cifra num" style="font: 650 36px/1 var(--sans);letter-spacing:-0.025em;margin:6px 0;color:${dr.disponible < 0 ? "var(--inflado)" : "var(--paper)"}">${eur0(dr.disponible)}</p><p class="meta">Tienes ${eur0(dr.saldo)} · faltan ${eur0(dr.totalFalta)} · ${eur(dr.alDia)} al día</p></div></div>` : ""; })() || `
       <div><p class="eti">Te quedan este mes</p><p class="cifra num" style="font: 650 36px/1 var(--sans);letter-spacing:-0.025em;margin:6px 0;color:${m.quedan < 0 ? "var(--inflado)" : "var(--paper)"}">${eur0(m.quedan)}</p>
-      <p class="meta">Nómina ${eur0(m.base)}${m.ingresos ? "" : " (prevista)"} · fijos, deudas y colchón ya descontados</p></div></div>
+      <p class="meta">Nómina ${eur0(m.base)}${m.ingresos ? "" : " (prevista)"} · fijos y deudas ya descontados</p></div></div>`}
     <div class="card" style="margin-top:10px"><div class="fila"><div><p class="eti">Comida esta semana</p><p style="font: 650 26px/1.1 var(--sans);letter-spacing:-0.025em;margin-top:4px" class="num">${eur0(sem.gastado)} <span class="meta" style="font:400 14px var(--sans)">de ${eur0(sem.limite)}</span></p></div>
       <span class="chip ${sem.gastado > sem.limite ? "inflado" : sem.gastado > sem.limite * 0.8 ? "aviso" : "saldado"}">${sem.gastado > sem.limite ? "Te has pasado" : `Quedan ${eur0(sem.limite - sem.gastado)}`}</span></div>
       <div class="barra" style="height:6px;margin-top:12px"><i style="width:${Math.min(100, (sem.gastado / sem.limite) * 100)}%;background:${sem.gastado > sem.limite ? "var(--inflado)" : sem.gastado > sem.limite * 0.8 ? "var(--aviso)" : "var(--saldado)"}"></i></div></div>
@@ -314,7 +368,7 @@ function vGastos() {
       return `<div class="lim"><span class="ico">${icoCat(id)}</span><div class="fila"><b style="font-weight:500">${esc(cat(id).nombre)}</b><span class="num meta"><span style="color:var(--paper)">${eur0(g)}</span> / ${eur0(lim)}</span></div><div class="barra"><i style="width:${Math.min(100, r * 100)}%;background:${col}"></i></div></div>`;
     }).join("")}</div></section>
     <section class="seccion"><span class="eti">En qué se va</span><div class="card">${grafico(m)}</div></section>
-    <section class="seccion"><span class="eti">Colchón de ahorro</span><div class="card"><div class="fila"><p style="font: 650 28px/1 var(--sans);letter-spacing:-0.025em" class="num">${eur0(colchonTotal())}</p><span class="meta">meta ${eur0(p.colchonMeta)}</span></div><div class="barra" style="margin-top:12px"><i style="width:${Math.min(100, (colchonTotal() / p.colchonMeta) * 100)}%"></i></div><p class="meta" style="margin-top:8px">${eur0(p.colchonMensual)} al mes. No se toca para pagar deudas.</p></div></section>
+    ${p.colchonMensual || colchonTotal() ? `<section class="seccion"><span class="eti">Colchón de ahorro</span><div class="card"><div class="fila"><p style="font: 650 28px/1 var(--sans);letter-spacing:-0.025em" class="num">${eur0(colchonTotal())}</p><span class="meta">meta ${eur0(p.colchonMeta)}</span></div><div class="barra" style="margin-top:12px"><i style="width:${Math.min(100, (colchonTotal() / p.colchonMeta) * 100)}%"></i></div><p class="meta" style="margin-top:8px">${eur0(p.colchonMensual)} al mes. No se toca para pagar deudas</p></div></section>` : ""}
     <section class="seccion"><span class="eti">Movimientos</span>${Object.keys(porDia).length ? Object.entries(porDia).map(([d, xs]) => `<p class="eti dia">${fLarga(d)}</p><div class="lista-c">${xs.map(filaMov).join("")}</div>`).join("") : `<div class="card"><p style="font: 650 22px/1.2 var(--sans);letter-spacing:-0.025em">Aún no has apuntado nada este mes</p><p class="meta" style="margin-top:6px">Pulsa el botón verde al pagar algo. Son tres segundos.</p></div>`}</section>
   </div><button class="fab" data-accion="nuevo-gasto" aria-label="Apuntar gasto">+</button>`;
 }
@@ -432,14 +486,18 @@ function vAjustes() {
 /* ============================== bancos (solo lectura) ============================== */
 // Categorías por comercio. Son marcas genéricas: los nombres de tus deudas van en los datos cifrados (deuda.claves).
 const REGLAS_BASE = [
-  ["comida", /mercadona|lidl|carrefour|\bdia\b|aldi|alcampo|eroski|consum|ahorramas|hipercor|supermerc|fruteri|panaderi|carniceri|glovo|just ?eat|uber ?eats|mcdonald|burger|kfc|telepizza|domino|restaura|cafeteri|\bbar\b|taberna|starbucks|montaditos|five guys/],
-  ["transporte", /repsol|cepsa|galp|\bbp\b|shell|petronor|ballenoil|plenoil|gasolin|petrol|renfe|\bmetro\b|\bemt\b|cabify|\buber\b|bolt|free ?now|blablacar|parking|aparcam|autopista|peaje|alsa|avanza|iryo|ouigo/],
+  ["fuera", /glovo|just ?eat|uber.{0,6}eats|eats pending|mcdonald|burger|kfc|telepizza|domino|pizza|kebab|restaura|cafeteri|\bcafe\b|\bbar\b|taberna|starbucks|montaditos|five guys|sushi|kubo|bakery|pasteleri|take ?away|wetaca/],
+  ["comida", /mercadona|lidl|carrefour|carref|\bdia\b|aldi|alcampo|eroski|consum|ahorramas|hipercor|supermerc|\bsuper\b|alimentacion|fruteri|panaderi|carniceri/],
+  ["transporte", /repsol|cepsa|galp|\bbp\b|shell|petronor|ballenoil|plenoil|gasolin|petrol|renfe|\bmetro\b|\bemt\b|crtm|cabify|\buber\b|ubr\*|bolt|free ?now|blablacar|parking|aparcam|autopista|peaje|alsa|avanza|iryo|ouigo/],
   ["casa", /alquiler|ikea|leroy|bricomart|endesa|iberdrola|naturgy|holaluz|canal de isabel|aqualia|movistar|vodafone|orange|\bdigi\b|yoigo|pepephone|masmovil|lowi/],
   ["gimnasio", /fitness|gimnas|\bgym\b|basic ?fit|mcfit|altafit|anytime/],
   ["ocio", /netflix|spotify|\bhbo\b|disney|prime video|amazon prime|dazn|\bcine|yelmo|cinesa|kinepolis|steam|playstation|xbox|nintendo|ticketmaster|entradas/],
-  ["ropa", /zara|primark|h&m|pull ?& ?bear|bershka|stradivarius|mango|decathlon|nike|adidas|shein|zalando|jd sports|foot ?locker|springfield|lefties/],
+  ["ropa", /zara|primark|h&m|pull ?(&|and) ?be|bershka|stradivarius|mango|decathlon|nike|adidas|shein|zalando|jd sports|foot ?locker|springfield|lefties/],
   ["salud", /farmacia|parafarm|clinica|dental|dentist|optica|hospital|fisio/],
+  ["drogueria", /primaprix|primor|druni|clarel|sephora|perfumeri|lavander|lavaelipa/],
 ];
+// Bizum o transferencia a una persona → «Amigos y familia» (decisión de Antonio: cuentan normal)
+const esAPersona = (t) => /bizum|enviada desde revolut|payment from|transferencia a /.test(t);
 const normal = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
 const palabra = (t, w) => !!w && ` ${t.replace(/[^a-z0-9& ]/g, " ")} `.includes(` ${normal(w)} `);
 const distDias = (a, b) => Math.abs((fecha(a) - fecha(b)) / 86400000);
@@ -454,15 +512,40 @@ function hace(isoStr) {
   const h = Math.round(min / 60); if (h < 24) return `hace ${h} h`;
   const d = Math.round(h / 24); return d === 1 ? "ayer" : `hace ${d} días`;
 }
-function inicioCiclo(ym = cicloDe(hoyISO())) {
-  const [y, m] = ym.split("-").map(Number), C = presu().diaCobro || 1;
-  return C <= 1 ? `${ym}-01` : iso(new Date(y, m - 2, Math.min(C, diasMes(y, m - 2))));
+const inicioCiclo = (ym = cicloDe(hoyISO())) => iso(limitesCiclo(ym)[0]);
+// Pago del plan: mismo importe y fecha cercana, o casi el mismo importe (±3 %) si además coincide el nombre
+function pagoDelPlan(imp, fechaMov, t, ignorar = null) {
+  return pagos().find((p) => {
+    if ((L.enlazados[p.id] && L.enlazados[p.id] !== ignorar) || distDias(p.fecha, fechaMov) > 10) return false;
+    const nombre = (deuda(p.deuda) && deudaCoincide(deuda(p.deuda), t)) || palabra(t, normal(p.concepto).split(/[^a-z0-9]+/)[0]);
+    const exacto = Math.abs(p.importe - imp) < 0.011, casi = Math.abs(p.importe - imp) <= Math.max(1, p.importe * 0.03);
+    return (exacto && (nombre || distDias(p.fecha, fechaMov) <= 2)) || (casi && nombre);
+  });
+}
+// Gasto fijo: mismo importe; si es pequeño (< 60 €) además tiene que coincidir el nombre o la categoría
+function fijoDe(imp, fechaMov, t, ignorarId = null) {
+  const ciclo = cicloDe(fechaMov);
+  return presu().fijos.find((f) => {
+    if (Math.abs(f.importe - imp) >= 0.011 || L.gastos.some((g) => g.id !== ignorarId && g.fijo === f.id && cicloDe(g.fecha) === ciclo)) return false;
+    if (f.importe >= 60) return true;
+    const re = (REGLAS_BASE.find(([c]) => c === f.cat) || [])[1];
+    return normal(f.nombre).split(/[^a-z0-9]+/).some((w) => w.length > 3 && palabra(t, w)) || (re && re.test(t));
+  });
 }
 const deudaCoincide = (d, t) => (d.claves || [normal(d.nombre).split(/[^a-z0-9]+/)[0]]).some((c) => palabra(t, c));
+// Dinero que entra: préstamo recibido (no cuenta), nómina, de una persona (cuenta) o dudoso (por revisar)
+function claseIngreso(texto, imp) {
+  const t = normal(texto), k = claveComercio(texto), r = L.reglasCat[k];
+  if (r === "prestamo" || (!r && /fintech|prestamo|credito|financ|\bloan\b/.test(t))) return { tipo: "prestamo", nota: "Préstamo recibido", revisar: false };
+  if (/nomina|salario|payroll/.test(t) || imp >= presu().nomina * 0.8) return { tipo: "ingreso", nota: "Nómina", revisar: false };
+  if (r === "ingreso" || esAPersona(t)) return { tipo: "ingreso", revisar: false };
+  return { tipo: "ingreso", revisar: true };
+}
 function sugerirCat(texto) {
   const t = normal(texto), k = claveComercio(texto);
   if (k && L.reglasCat[k]) return { cat: L.reglasCat[k], seguro: true };
   if (deudas().some((d) => deudaCoincide(d, t))) return { cat: "deudas", seguro: false };
+  if (esAPersona(t)) return { cat: "amigos", seguro: true };
   for (const [c, re] of REGLAS_BASE) if (re.test(t)) return { cat: c, seguro: true };
   return { cat: "otros", seguro: false };
 }
@@ -488,19 +571,17 @@ function importarMovimientos(cuentas) {
     if (manual) { manual.origen = "banco"; manual.banco = clave; continue; }
     if (gasto) {
       // 3) Pago del plan de deudas: se marca como hecho
-      const p = pagos().find((p) => !L.enlazados[p.id] && Math.abs(p.importe - imp) < 0.011 && distDias(p.fecha, m.fecha) <= 10 &&
-        (distDias(p.fecha, m.fecha) <= 2 || (deuda(p.deuda) && deudaCoincide(deuda(p.deuda), t)) || palabra(t, normal(p.concepto).split(/[^a-z0-9]+/)[0])));
-      if (p) { L.enlazados[p.id] = clave; L.hechos[p.id] = true; res.pagos++; continue; }
+      const p = pagoDelPlan(imp, m.fecha, t);
+      if (p) { L.enlazados[p.id] = clave; L.hechos[p.id] = true; if (Math.abs(p.importe - imp) >= 0.01) L.reales[p.id] = imp; res.pagos++; continue; }
       // 4) Gasto fijo (piso, garaje…) o categoría por comercio
-      const ciclo = cicloDe(m.fecha);
-      const f = presu().fijos.find((f) => Math.abs(f.importe - imp) < 0.011 && !L.gastos.some((g) => g.fijo === f.id && cicloDe(g.fecha) === ciclo));
+      const f = fijoDe(imp, m.fecha, t);
       const s = f ? { cat: f.cat, seguro: true } : sugerirCat(texto);
       L.gastos.push({ id: "b" + uid(), tipo: "gasto", cat: s.cat, importe: imp, nota: f ? f.nombre : tituloMov(m), fecha: m.fecha, creado: Date.now(), fijo: f ? f.id : null, origen: "banco", banco: clave, original: texto.slice(0, 140), revisar: !s.seguro });
       res.nuevos++; if (!s.seguro) res.revisar++;
     } else {
-      const nomina = /nomina|salario|payroll/.test(t) || imp >= presu().nomina * 0.8;
-      L.gastos.push({ id: "b" + uid(), tipo: "ingreso", cat: null, importe: imp, nota: nomina ? "Nómina" : tituloMov(m), fecha: m.fecha, creado: Date.now(), origen: "banco", banco: clave, original: texto.slice(0, 140), revisar: !nomina });
-      res.nuevos++; if (!nomina) res.revisar++;
+      const c = claseIngreso(texto, imp);
+      L.gastos.push({ id: "b" + uid(), tipo: c.tipo, cat: null, importe: imp, nota: c.nota || tituloMov(m), fecha: m.fecha, creado: Date.now(), origen: "banco", banco: clave, original: texto.slice(0, 140), revisar: c.revisar });
+      res.nuevos++; if (c.revisar) res.revisar++;
     }
   }
   return res;
@@ -544,7 +625,7 @@ async function actualizarBancos(silencioso = false) {
   actualizando = true; render();
   try {
     const cuentas = L.bancos.flatMap((b) => b.cuentas.map((c) => c.uid));
-    const desde = L.ultimaSync ? iso(new Date(fecha(L.ultimaSync).getTime() - 5 * 86400000)) : inicioCiclo();
+    const desde = iso(new Date(fecha(L.ultimaSync || inicioCiclo()).getTime() - (L.ultimaSync ? 5 : 7) * 86400000));
     const r = await llamarBanco("/movimientos", { cuentas, desde });
     const res = importarMovimientos(r.cuentas || []);
     (r.cuentas || []).forEach((c) => { if (c.saldo != null) L.saldos[c.uid] = { saldo: c.saldo, hora: r.hora }; });
@@ -588,16 +669,23 @@ function hojaDesglose() {
   const porCat = {};
   m.g.filter((x) => x.tipo === "gasto" && !x.fijo).forEach((x) => { porCat[x.cat] = (porCat[x.cat] || 0) + x.importe; });
   const delBanco = m.g.filter((x) => x.tipo === "gasto" && !x.fijo && x.origen === "banco").length;
+  const dr = dineroReal(m);
   const det = (filas) => `<div class="des-det">${filas.map(([a, b]) => `<div class="fila"><span>${a}</span><span class="num">${b}</span></div>`).join("")}</div>`;
   const linea = (t, v, signo, filas) => `<div class="des-linea"><div class="fila"><b>${t}</b><b class="num">${signo}${eur(v)}</b></div>${filas && filas.length ? det(filas) : ""}</div>`;
   abrirHoja(`<p class="eti">Tu mes · ${rangoCiclo(m.ym)}</p><h2 style="font:650 24px/1.2 var(--sans);letter-spacing:-0.02em;margin:6px 0 14px">Así sale la cifra</h2>
+    ${dr ? `<p class="eti" style="margin:4px 0 2px">Con el dinero de tus cuentas</p>
+      ${linea("Tienes ahora", dr.saldo, "", [...L.bancos.flatMap((b) => b.cuentas.map((c) => [`${esc(b.banco)}${c.nombre ? ` · ${esc(c.nombre)}` : ""}`, L.saldos[c.uid] ? eur(L.saldos[c.uid].saldo) : "—"])), [`Actualizado ${hace(L.horaSync)}`, ""]])}
+      ${linea("Falta por pagar este mes", dr.totalFalta, "−", dr.falta.map((x) => [`${esc(x.nombre)} · ${fCorta(x.fecha)}`, eur(x.importe)]))}
+      <div class="des-total fila"><b>Te queda para gastar</b><b class="num" style="color:${dr.disponible < 0 ? "var(--inflado)" : "var(--saldado)"}">${eur(dr.disponible)}</b></div>
+      <p class="meta" style="margin:4px 0 0">${eur(dr.alDia)} al día durante ${dr.dias} días, hasta el ${dr.fin.getDate()} ${MES_C[dr.fin.getMonth()]}</p>
+      <p class="eti" style="margin:26px 0 2px">Presupuesto del mes</p>` : ""}
     ${linea("Entra", m.base, "+", [...(ingresosOk.length ? ingresosOk.map((x) => [`${esc(x.nota || "Ingreso")} · ${fCorta(x.fecha)}`, eur(x.importe)]) : [["Nómina prevista (aún no ha llegado)", eur(p.nomina)]]),
       ...(ingresosRev.length ? [[`<span style="color:var(--aviso)">${ingresosRev.length} ingreso(s) por revisar: no cuentan hasta confirmarlos</span>`, `<span style="color:var(--aviso)">${eur(ingresosRev.reduce((s, x) => s + x.importe, 0))}</span>`]] : [])])}
     ${linea("Gastos fijos", m.fijos, "−", p.fijos.map((f) => [`${esc(f.nombre)}${m.g.some((x) => x.fijo === f.id) ? " ✓" : " · pendiente"}`, eur(f.importe)]))}
     ${linea("Cuotas de deudas de este mes", m.deudasMes, "−", cuotas.map((x) => [`${esc(x.concepto)} · ${fCorta(x.fecha)}${x.hecho ? " ✓" : ""}`, eur(x.importe)]))}
-    ${linea("Colchón", colchonLinea, "−", [[m.colchon ? `Guardado ${eur(m.colchon)}` : "Previsto este mes", eur(p.colchonMensual)]])}
+    ${colchonLinea === 0 ? "" : linea("Colchón", colchonLinea, "−", [[m.colchon ? `Guardado ${eur(m.colchon)}` : "Previsto este mes", eur(p.colchonMensual)]])}
     ${linea("Gastos del día a día", variables, "−", [...Object.entries(porCat).sort((a, b) => b[1] - a[1]).map(([c, v]) => [esc(cat(c).nombre), eur(v)]), ...(delBanco ? [[`${delBanco} vienen del banco`, ""]] : [])])}
-    <div class="des-total fila"><b>Te queda</b><b class="num" style="color:${m.quedan < 0 ? "var(--inflado)" : "var(--saldado)"}">${eur(m.quedan)}</b></div>
+    <div class="des-total fila"><b>${dr ? "Resultado del presupuesto" : "Te queda"}</b><b class="num" style="color:${m.quedan < 0 ? "var(--inflado)" : "var(--saldado)"}">${eur(m.quedan)}</b></div>
     ${L.bancos.length ? `<button class="btn sec" data-accion="diagnostico">Enviar diagnóstico a Claude</button><p class="meta" style="margin-top:8px">Va cifrado: solo se puede abrir en el Mac de Antonio</p>` : ""}`);
 }
 
@@ -631,6 +719,31 @@ function mencionaOtroBanco(clave, texto) {
   return L.bancos.filter((b) => b !== propio).some((b) => { const n = normal(b.banco); return n && t.includes(n); }) || /top.?up|recarga.*revolut|revolut.*recarga/.test(t);
 }
 // Una sola vez: quita los traspasos que entraron como gasto o ingreso antes de esta regla
+async function repasarV4() {
+  if (L.rev4) return;
+  if (L.ed.presupuesto.colchonMensual == null) L.ed.presupuesto.colchonMensual = 0; // sin colchón hasta acabar las deudas
+  let n = 0;
+  for (const g of L.gastos) {
+    if (g.origen !== "banco" || g.confirmado || g.original == null) continue;
+    if (g.tipo === "gasto" && !g.fijo) { const s = sugerirCat(g.original); if (s.cat !== g.cat || !s.seguro !== !!g.revisar) { g.cat = s.cat; g.revisar = !s.seguro; n++; } }
+    if (g.tipo === "ingreso" || g.tipo === "prestamo") { const c = claseIngreso(g.original, g.importe); if (c.tipo !== g.tipo || c.revisar !== !!g.revisar) { Object.assign(g, { tipo: c.tipo, revisar: c.revisar }); if (c.nota) g.nota = c.nota; n++; } }
+  }
+  L.rev4 = true; await guardar(); render();
+  if (n) toast(`${n} movimientos recolocados con las categorías nuevas`);
+}
+async function repasarReglas() {
+  if (L.rev3 || !L.bancos.length) return;
+  let cambios = 0;
+  for (const g of [...L.gastos]) {
+    if (g.origen !== "banco" || g.original == null || g.tipo !== "gasto") continue;
+    const t = normal(g.original);
+    if (g.fijo && !fijoDe(g.importe, g.fecha, t, g.id)) { const s = sugerirCat(g.original); Object.assign(g, { fijo: null, cat: s.cat, revisar: !s.seguro, nota: tituloMov({ contraparte: g.original }) }); cambios++; }
+    const p = pagoDelPlan(g.importe, g.fecha, t, g.banco);
+    if (p) { L.gastos = L.gastos.filter((x) => x !== g); L.enlazados[p.id] = g.banco; L.hechos[p.id] = true; if (Math.abs(p.importe - g.importe) >= 0.01) L.reales[p.id] = g.importe; cambios++; }
+  }
+  L.rev3 = true; await guardar();
+  if (cambios) { render(); toast(`${cambios} movimientos corregidos con las reglas nuevas`); }
+}
 async function repasarTraspasos() {
   if (L.rev2 || !L.bancos.length) return;
   const antes = L.gastos.length;
@@ -649,6 +762,17 @@ function abrirHoja(html, alAbrir) {
 }
 function cerrarHoja() { document.querySelectorAll(".velo,.hoja").forEach((e) => e.remove()); }
 
+// Recordar y corregir todo: la regla vale para el futuro y para los movimientos anteriores del mismo comercio o persona
+function aprender(original, valor, idActual) {
+  const k = claveComercio(original); if (!k || !valor) return;
+  L.reglasCat[k] = valor;
+  for (const g of L.gastos) {
+    if (g.id === idActual || g.origen !== "banco" || claveComercio(g.original || "") !== k) continue;
+    if (valor === "prestamo") Object.assign(g, { tipo: "prestamo", nota: "Préstamo recibido", revisar: false });
+    else if (valor === "ingreso") { if (g.tipo !== "gasto") Object.assign(g, { tipo: "ingreso", revisar: false }); }
+    else if (g.tipo === "gasto" && !g.fijo) Object.assign(g, { cat: valor, revisar: false });
+  }
+}
 function hojaGasto(pre = {}) {
   let tipo = pre.tipo || "gasto", c = pre.cat || "comida", cifra = pre.importe ? String(pre.importe).replace(".", ",") : "";
   const cats = BASE.categorias.filter((x) => x.id !== "deudas");
@@ -672,14 +796,16 @@ function hojaGasto(pre = {}) {
       if (e.target.id === "guardar") {
         const importe = Math.round(parseFloat(cifra.replace(",", ".")) * 100) / 100;
         const g = { ...pre, id: pre.id || uid(), tipo, cat: tipo === "gasto" ? c : null, importe, nota: $("#nota", h).value.trim(), fecha: $("#fecha", h).value || hoyISO(), creado: pre.creado || Date.now(), fijo: pre.fijo || null, revisar: false };
-        if (pre.origen === "banco" && tipo === "gasto" && pre.original) { const k = claveComercio(pre.original); if (k) L.reglasCat[k] = c; }
+        g.confirmado = true;
+        if (pre.origen === "banco" && pre.original) aprender(pre.original, tipo === "gasto" ? c : tipo === "ingreso" ? "ingreso" : null, g.id);
         L.gastos = L.gastos.filter((x) => x.id !== g.id).concat(g);
         await guardar(); cerrarHoja(); render(); toast(tipo === "ingreso" ? "Ingreso apuntado" : tipo === "colchon" ? "Al colchón" : "Gasto apuntado");
       }
+      if (e.target.id === "es-prestamo") { const g = L.gastos.find((x) => x.id === pre.id); if (g) Object.assign(g, { tipo: "prestamo", nota: "Préstamo recibido", revisar: false, confirmado: true }); aprender(pre.original, "prestamo", pre.id); await guardar(); cerrarHoja(); render(); toast("Apuntado como préstamo: no cuenta como ingreso"); }
       if (e.target.id === "es-traspaso") { L.gastos = L.gastos.filter((x) => x.id !== pre.id); await guardar(); cerrarHoja(); render(); toast("Quitado: era un traspaso"); }
       if (e.target.id === "borrar-mov") { L.gastos = L.gastos.filter((x) => x.id !== pre.id); await guardar(); cerrarHoja(); render(); toast("Borrado"); }
     });
-    if (pre.id) $("#guardar", h).insertAdjacentHTML("afterend", `${pre.origen === "banco" ? '<button class="btn sec" id="es-traspaso">No cuenta: es un traspaso entre mis cuentas</button>' : ""}<button class="btn peligro" id="borrar-mov">Borrar este movimiento</button>`);
+    if (pre.id) $("#guardar", h).insertAdjacentHTML("afterend", `${pre.origen === "banco" && pre.tipo !== "gasto" && pre.tipo !== "prestamo" ? '<button class="btn sec" id="es-prestamo">Es dinero prestado: no cuenta</button>' : ""}${pre.origen === "banco" ? '<button class="btn sec" id="es-traspaso">No cuenta: es un traspaso entre mis cuentas</button>' : ""}<button class="btn peligro" id="borrar-mov">Borrar este movimiento</button>`);
     pinta();
   });
 }
@@ -792,7 +918,7 @@ document.addEventListener("visibilitychange", () => {
   else if (BASE && L.pendiente) recogerBanco(true);
 });
 function trasAbrir() {
-  repasarTraspasos();
+  repasarTraspasos().then(repasarReglas).then(repasarV4);
   if (L.pendiente) recogerBanco(true);
   else if (L.bancos.length && (!L.horaSync || Date.now() - new Date(L.horaSync) > 3 * 3600000)) actualizarBancos(true);
 }
@@ -846,7 +972,7 @@ function ofrecerFace() {
     <button class="btn sec" data-accion="no-face">Ahora no</button></div>`);
 }
 async function abrirCon(kDatos, kLocal, sobre) {
-  BASE = await descifrar(kDatos, sobre); // si la llave no vale, falla aquí
+  BASE = await descifrar(kDatos, sobre); completarBase(); // si la llave no vale, falla aquí
   KEY = kDatos; KEY_L = kLocal; SAL_DATOS = sobre.salt;
   await cargarLocal(); render(true); trasAbrir();
 }
@@ -910,7 +1036,7 @@ function avisoVersion() {
   }
   const local = ["localhost", "127.0.0.1"].includes(location.hostname);
   if (local && new URLSearchParams(location.search).has("dev")) {
-    DEV = true; BASE = await (await fetch("../privado/datos.json")).json();
+    DEV = true; BASE = await (await fetch("../privado/datos.json")).json(); completarBase();
     if (new URLSearchParams(location.search).has("ejemplo")) L.gastos = (await (await fetch("../privado/ejemplo-gastos.json")).json());
     else await cargarLocal();
     render(true); return;
