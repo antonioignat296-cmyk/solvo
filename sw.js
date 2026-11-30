@@ -1,5 +1,5 @@
 // Solvo · funcionamiento sin conexión. Cambia VERSION al publicar una versión nueva.
-const VERSION = "solvo-v8";
+const VERSION = "solvo-v9";
 const BASICOS = ["./", "index.html", "app.css", "app.js", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", (e) => {

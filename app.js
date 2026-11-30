@@ -386,6 +386,7 @@ function vMovimientos() {
     ${nRev && !movF.revisar ? `<button class="aviso-rev" data-accion="filtro-revisar"><b>${nRev}</b> ${nRev === 1 ? "movimiento por revisar" : "movimientos por revisar"}<span class="chev">${IC2.chev}</span></button>` : ""}
     <div id="mov-cuerpo">
       ${movBusca ? "" : `<div class="mes-sel"><button data-accion="mes-ant" ${i <= 0 ? "disabled" : ""} aria-label="Mes anterior">${IC2.chevI}</button><div><b>${MESES[(ini.getMonth() + 1) % 12].replace(/^./, (c) => c.toUpperCase())}</b><small>${rangoCiclo(movCiclo)}</small></div><button data-accion="mes-sig" ${i >= ciclos.length - 1 ? "disabled" : ""} aria-label="Mes siguiente">${IC2.chev}</button></div>
+      ${i <= 0 && L.bancos.length && !L.historial ? `<button class="aviso-rev" data-accion="historial">Traer los 3 meses anteriores de tus bancos<span class="chev">${IC2.chev}</span></button>` : ""}
       ${grafico(movCiclo)}`}
       <div id="lista-mov">${listaMov(movCiclo)}</div>
     </div>
@@ -514,7 +515,7 @@ function vBancos() {
     ${cuentas.length ? `<section class="hero chico"><p class="hero-k">En tus cuentas</p><p class="hero-v">${heroCifra(total)}</p><p class="hero-s">${actualizando ? "Actualizando…" : `Actualizado ${hace(L.horaSync)}`}</p></section>
       ${grupo(cuentas.map(({ b, c }) => { const dias = Math.ceil((new Date(b.valido_hasta) - Date.now()) / 86400000);
         return `<div class="fila">${logo(normal(b.banco), b.banco)}<span class="txt"><b>${esc(b.banco)}</b><small class="${dias < 15 ? "neg" : ""}">${esc(ibanCorto(c.iban))} · ${dias > 0 ? `permiso ${dias} días` : "permiso caducado"}</small></span><span class="der"><b>${L.saldos[c.uid] ? eur(L.saldos[c.uid].saldo) : "—"}</b></span></div>`; }).join(""))}` : ""}
-    ${listo ? grupo(`${cuentas.length ? `<button class="fila accion" data-accion="actualizar-bancos">${actualizando ? "Actualizando…" : "Actualizar ahora"}</button>` : ""}${Object.entries(disp).map(([k, n]) => `<button class="fila accion" data-accion="conectar-banco" data-id="${k}">${L.bancos.some((b) => normal(b.banco) === normal(n)) ? `Renovar el permiso de ${esc(n)}` : `Conectar ${esc(n)}`}</button>`).join("")}${L.pendiente ? `<button class="fila accion" data-accion="recoger-banco">Terminar la conexión pendiente</button>` : ""}`) : ""}
+    ${listo ? grupo(`${cuentas.length ? `<button class="fila accion" data-accion="actualizar-bancos">${actualizando ? "Actualizando…" : "Actualizar ahora"}</button>` : ""}${Object.entries(disp).map(([k, n]) => `<button class="fila accion" data-accion="conectar-banco" data-id="${k}">${L.bancos.some((b) => normal(b.banco) === normal(n)) ? `Renovar el permiso de ${esc(n)}` : `Conectar ${esc(n)}`}</button>`).join("")}${cuentas.length ? `<button class="fila accion" data-accion="historial">${L.historial ? `Volver a traer los últimos 3 meses` : "Traer los últimos 3 meses"}</button>` : ""}${L.pendiente ? `<button class="fila accion" data-accion="recoger-banco">Terminar la conexión pendiente</button>` : ""}`) : ""}
     <p class="pie">Solo lectura: Solvo ve saldos y movimientos, nunca puede pagar. Los movimientos se apuntan solos y lo dudoso queda por revisar. El permiso dura 180 días</p>
     ${L.bancos.length ? grupo(`<button class="fila accion" data-accion="diagnostico">Enviar diagnóstico a Claude</button><button class="fila accion neg" data-accion="quitar-bancos">Desconectar los bancos</button>`) : ""}</div>`;
 }
@@ -695,7 +696,8 @@ function sugerirCat(texto) {
   return { cat: "otros", seguro: false };
 }
 
-function importarMovimientos(cuentas) {
+function importarMovimientos(cuentas, opciones = {}) {
+  const corte = inicioCiclo(); // lo anterior al mes actual entra sin «por revisar» si se trae como historial
   const propias = new Set(L.bancos.flatMap((b) => b.cuentas.map((c) => normal(c.iban).replace(/\s/g, ""))).filter(Boolean));
   const yo = normal(BASE.persona.nombre).split(/\s+/).filter((w) => w.length > 3);
   const todos = cuentas.flatMap((c) => (c.movimientos || []).map((m) => ({ ...m, cuenta: c.uid })));
@@ -721,12 +723,14 @@ function importarMovimientos(cuentas) {
       // 4) Gasto fijo (piso, garaje…) o categoría por comercio
       const f = fijoDe(imp, m.fecha, t);
       const s = f ? { cat: f.cat, seguro: true } : sugerirCat(texto);
-      L.gastos.push({ id: "b" + uid(), tipo: "gasto", cat: s.cat, importe: imp, nota: f ? f.nombre : tituloMov(m), fecha: m.fecha, creado: Date.now(), fijo: f ? f.id : null, origen: "banco", banco: clave, original: texto.slice(0, 140), revisar: !s.seguro });
-      res.nuevos++; if (!s.seguro) res.revisar++;
+      const revG = !s.seguro && !(opciones.historial && m.fecha < corte);
+      L.gastos.push({ id: "b" + uid(), tipo: "gasto", cat: s.cat, importe: imp, nota: f ? f.nombre : tituloMov(m), fecha: m.fecha, creado: Date.now(), fijo: f ? f.id : null, origen: "banco", banco: clave, original: texto.slice(0, 140), revisar: revG });
+      res.nuevos++; if (revG) res.revisar++;
     } else {
       const c = claseIngreso(texto, imp);
-      L.gastos.push({ id: "b" + uid(), tipo: c.tipo, cat: null, importe: imp, nota: c.nota || tituloMov(m), fecha: m.fecha, creado: Date.now(), origen: "banco", banco: clave, original: texto.slice(0, 140), revisar: c.revisar });
-      res.nuevos++; if (c.revisar) res.revisar++;
+      const revI = c.revisar && !(opciones.historial && m.fecha < corte);
+      L.gastos.push({ id: "b" + uid(), tipo: c.tipo, cat: null, importe: imp, nota: c.nota || tituloMov(m), fecha: m.fecha, creado: Date.now(), origen: "banco", banco: clave, original: texto.slice(0, 140), revisar: revI });
+      res.nuevos++; if (revI) res.revisar++;
     }
   }
   return res;
@@ -765,6 +769,24 @@ async function recogerBanco(silencioso = false) {
   await guardar(); cerrarHoja(); toast(`${s.banco} conectado`); await actualizarBancos();
 }
 let actualizando = false;
+// Historial: trae los últimos 3 meses una vez (decisión de Antonio); lo viejo no llena «Por revisar»
+async function traerHistorial(silencioso = false) {
+  if (actualizando || !L.bancos.length) return;
+  actualizando = true; render();
+  try {
+    const cuentas = L.bancos.flatMap((b) => b.cuentas.map((c) => c.uid));
+    const desde = iso(new Date(Date.now() - 90 * 86400000));
+    const r = await llamarBanco("/movimientos", { cuentas, desde });
+    const res = importarMovimientos(r.cuentas || [], { historial: true });
+    (r.cuentas || []).forEach((c) => { if (c.saldo != null) L.saldos[c.uid] = { saldo: c.saldo, hora: r.hora }; });
+    const fallos = (r.cuentas || []).filter((c) => c.error).length;
+    if (!fallos) L.historial = desde;
+    await guardar();
+    if (fallos) toast("Un banco no ha dado el historial. Prueba en Más › Bancos");
+    else if (!silencioso || res.nuevos) toast(`Historial traído: ${res.nuevos} movimientos desde el ${fCorta(desde)}`);
+  } catch (e) { if (!silencioso) toast(e.message); }
+  finally { actualizando = false; render(); }
+}
 async function actualizarBancos(silencioso = false) {
   if (actualizando || !L.bancos.length) return;
   actualizando = true; render();
@@ -985,6 +1007,7 @@ document.addEventListener("click", async (e) => {
   if (a === "conectar-banco") conectarBanco(id);
   if (a === "recoger-banco") recogerBanco();
   if (a === "actualizar-bancos") actualizarBancos();
+  if (a === "historial") traerHistorial();
   if (a === "quitar-bancos" && confirm("Se quitará el permiso para leer tus bancos. Lo ya apuntado se queda. ¿Seguro?")) {
     for (const b of L.bancos) await llamarBanco("/desconectar", { session_id: b.session_id }).catch(() => null);
     L.bancos = []; L.saldos = {}; await guardar(); render(); toast("Bancos desconectados");
@@ -1038,7 +1061,7 @@ document.addEventListener("visibilitychange", () => {
 function trasAbrir() {
   repasarTraspasos().then(repasarReglas).then(repasarV4);
   if (L.pendiente) recogerBanco(true);
-  else if (L.bancos.length) actualizarBancos(true); // al abrir, siempre
+  else if (L.bancos.length) actualizarBancos(true).then(() => { if (!L.historial) traerHistorial(); }); // al abrir, siempre; el historial, una vez
 }
 function bloquear() { ultimaCifra = null; BASE = null; KEY = null; KEY_L = null; PRF_K = null; cerrarHoja(); pantallaBloqueo(); }
 
